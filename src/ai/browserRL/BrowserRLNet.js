@@ -18,6 +18,7 @@ import {
   cardUidId
 } from './featuresRL.js';
 import { findValidAscensionSubset } from '../../utils/rules.js';
+import { cardCode } from '../../utils/cards.js';
 import {
   scoreDraftCard,
   scoreTrickCard,
@@ -566,6 +567,219 @@ export class BrowserRLNet {
     const items = candidates.map(card => ({ kind, card, targetId: null, targetRel: -1 }));
     const pick = this.pickCandidate(state, seat, items, { ...opts, handLimitMode: opts.handLimitMode || '10-7' });
     return pick?.card || teacher || candidates[0];
+  }
+
+  /**
+   * Native Unified Netlist Engine policy & RL selector.
+   * Operates directly over ALL legal netlist commands (BAG, DRAFT, TRICK, Ability, Chaos,
+   * TRICK_REWARD, ASCEND, TRIM, INTERRUPT, and pending choices) for both deterministic play
+   * (training=false) and full-episode RL training (training=true).
+   */
+  selectNetlistCommand(state, seat, scoredCommands, teacherOpt = null, {
+    training = false,
+    exploreRate = 0,
+    trajectory = null,
+    teacherTrajectory = null,
+    handLimitMode = '10-7',
+    rng = null
+  } = {}) {
+    if (!scoredCommands?.length) return null;
+    const pl = state.players?.[seat];
+    const opps = (state.players || []).filter(o => o.id !== seat && !o.skippedThisRound);
+    const findByCode = (list, code) => (list || []).find(c => cardCode(c) === code) || null;
+    const relTarget = (tid) => {
+      if (tid == null) return -1;
+      const idx = opps.findIndex(o => o.id === tid);
+      return idx >= 0 ? idx : 0;
+    };
+
+    const toCandidate = (opt, idx) => {
+      const cat = opt.category || '';
+      const cmd = opt.cmd || '';
+      let kind = 'play';
+      let card = null;
+      let targetId = opt.meta?.targetId ?? null;
+
+      if (cat === 'bag') {
+        if (cmd.includes('+/')) {
+          kind = 'tuck';
+          card = findByCode(pl?.hand, opt.meta?.cardCode);
+        } else {
+          kind = 'discard';
+          card = findByCode(pl?.bag, opt.meta?.cardCode);
+        }
+      } else if (cat === 'draft') {
+        kind = 'draft';
+        card = findByCode(state.centerDraft, opt.meta?.cardCode);
+      } else if (cat === 'play') {
+        kind = 'play';
+        card = findByCode(pl?.hand, opt.meta?.cardCode);
+      } else if (cat === 'ability') {
+        kind = 'ability';
+      } else if (cat === 'chaos') {
+        kind = 'chaos';
+        const m = cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
+        const cid = m ? Number(m[1]) : null;
+        if (cid != null) card = (pl?.hand || []).find(c => c.type === 'major' && c.majorId === cid) || null;
+        if (targetId == null && m && m[2]) targetId = Number(m[2]) - 1;
+      } else if (cat === 'ascend') {
+        kind = 'ascend';
+        const firstCode = opt.meta?.cards?.[0];
+        if (firstCode) card = findByCode(pl?.bag, firstCode);
+      } else if (cat === 'reward') {
+        kind = cmd.endsWith('?0') ? 'pass' : 'gamble';
+        card = cmd.endsWith('?0') ? (state.trumpCard || null) : null;
+      } else if (cat === 'trim' || cat === 'discard') {
+        kind = 'discard';
+        const firstCode = opt.meta?.cards?.[0];
+        if (firstCode) card = findByCode(pl?.hand, firstCode);
+      } else if (cat === 'interrupt') {
+        kind = 'interrupt';
+        if (opt.meta?.cardCode) card = findByCode(pl?.hand, opt.meta.cardCode);
+        else if (opt.meta?.handCode) card = findByCode(pl?.hand, opt.meta.handCode);
+      } else if (cat === 'phase') {
+        kind = 'pass';
+      } else {
+        kind = 'pass';
+      }
+
+      return {
+        kind,
+        card,
+        targetId,
+        targetRel: relTarget(targetId),
+        opt,
+        cmd,
+        idx,
+        hScore: Number.isFinite(opt.score) ? opt.score : 0
+      };
+    };
+
+    const items = scoredCommands.map(toCandidate);
+    const teacherCmd = teacherOpt?.cmd || scoredCommands[0]?.cmd;
+    const teacherItem = items.find(it => it.cmd === teacherCmd) || items[0];
+
+    if (training && pl && teacherItem) {
+      this.noteTeacher(state, seat, teacherItem.kind, teacherItem.card, teacherItem.targetId, { strength: 0.90 });
+    }
+
+    const x = extractObs(this.tier, state, seat, handLimitMode);
+    const { h, out } = this.forward(x);
+    const stateHash = hashState(this.tier, state, seat);
+    const mem = this.memory.get(stateHash);
+
+    const maxH = Math.max(...items.map(it => it.hScore));
+    const minH = Math.min(...items.map(it => it.hScore));
+    const spanH = Math.max(1, maxH - minH);
+    // Small gives NN weights slightly higher relative influence; Medium/Large fuse NN + memory + Grandmaster prior
+    const nnWeight = this.tier === 'small' ? 0.45 : this.tier === 'medium' ? 0.42 : 0.36;
+    const teacherWeight = this.tier === 'small' ? 1.10 : this.tier === 'medium' ? 1.20 : 1.35;
+    const teacherTopH = teacherItem?.hScore ?? maxH;
+    const isMustWinAscend = state.phase === 'ASCEND' && pl?.seq === 1 && teacherItem?.kind === 'ascend';
+
+    const ranked = items.map(it => {
+      const feat = encodeAction(this.tier, {
+        kind: it.kind,
+        card: it.card,
+        targetRel: it.targetRel,
+        phase: state.phase,
+        ascendReady: it.kind === 'ascend' ? 1 : 0,
+        threat: 0,
+        risk: it.hScore < -60 ? 1 : 0
+      });
+      const key = memoryActionKey(it.kind, it.card, it.targetId, state);
+      const fineKey = actionKey(it.kind, it.card, it.targetId);
+      const hNorm = (it.hScore - minH) / spanH; // [0, 1]
+      const nnRaw = this.scoreAction(out, feat);
+      let score = nnRaw * nnWeight + hNorm * teacherWeight;
+      if (it.cmd === teacherCmd) score += 0.25;
+      if (it.hScore <= -100) score -= 4.0; // hard guard against clamped/suicidal commands
+      // Only allow coarse memory lock to override when within tactical plausibility of teacher
+      const withinPlausible = !isMustWinAscend && (teacherTopH - it.hScore) <= (this.tier === 'small' ? 55 : 85);
+      if (withinPlausible && mem?.locked && mem.bestKey === key) score += 1.6;
+      else if (withinPlausible && mem?.bestKey === key) score += 0.55;
+      if (withinPlausible && mem?.explored?.[key]) score += 0.22 * Math.tanh(mem.explored[key].return || 0);
+      return { ...it, key, fineKey, feat, x, h, out, score, withinPlausible };
+    });
+
+    ranked.sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+    const pickBestLocked = () => {
+      if (!mem?.bestKey) return null;
+      return ranked.find(r => r.key === mem.bestKey && r.withinPlausible && r.hScore > -100) || null;
+    };
+
+    const teacherRanked = ranked.find(r => r.cmd === teacherCmd) || ranked[0];
+    let chosen = ranked[0];
+
+    if (training) {
+      const roll = typeof rng === 'function' ? rng() : Math.random();
+      const effEps = Math.max(0.08, exploreRate || this.epsilon || 0.12);
+      // Only explore sensible alternatives (avoid Bag -/card eviction loops, winning-ascend skips & clamped -500 actions)
+      const explorable = isMustWinAscend
+        ? [teacherRanked]
+        : ranked.filter(r =>
+          r.hScore > -60 &&
+          (teacherTopH - r.hScore) <= 90 &&
+          !(state.phase === 'BAG' && r.opt.category === 'bag' && r.cmd.includes('-/') && r.cmd !== teacherCmd)
+        );
+      if (!mem?.locked && roll < effEps && explorable.length > 1) {
+        const unexplored = explorable.filter(r => !mem?.explored?.[r.key]);
+        if (unexplored.length > 0) {
+          unexplored.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.idx - b.idx));
+          chosen = unexplored[0];
+        } else {
+          if (mem && mem.bestKey) mem.locked = true;
+          chosen = pickBestLocked() || ranked[0];
+        }
+      } else {
+        chosen = pickBestLocked() || ranked[0];
+      }
+      if (mem && !mem.locked && explorable.length > 0) {
+        const keys = new Set(explorable.map(r => r.key));
+        if ([...keys].every(k => mem.explored?.[k]) && mem.bestKey) mem.locked = true;
+      }
+    } else {
+      // Deterministic eval / simulator / live play: locked learned upgrade -> fused NN + teacher ranking
+      chosen = (mem?.locked ? pickBestLocked() : null) || ranked[0];
+    }
+
+    if (trajectory) {
+      trajectory.push({
+        x: chosen.x,
+        h: chosen.h,
+        out: chosen.out,
+        feat: chosen.feat,
+        key: chosen.key,
+        fineKey: chosen.fineKey,
+        stateHash,
+        kind: chosen.kind,
+        cmd: chosen.cmd,
+        cardId: chosen.card ? cardUidId(chosen.card) : -1,
+        targetId: chosen.targetId ?? null,
+        exploring: !!(training && mem && !mem.locked && !mem.explored?.[chosen.key])
+      });
+    }
+    if (teacherTrajectory && teacherRanked) {
+      teacherTrajectory.push({
+        x: teacherRanked.x,
+        h: teacherRanked.h,
+        out: teacherRanked.out,
+        feat: teacherRanked.feat,
+        key: teacherRanked.key,
+        fineKey: teacherRanked.fineKey,
+        stateHash,
+        kind: teacherRanked.kind,
+        cmd: teacherRanked.cmd,
+        cardId: teacherRanked.card ? cardUidId(teacherRanked.card) : -1,
+        targetId: teacherRanked.targetId ?? null
+      });
+    }
+
+    return {
+      chosenOpt: chosen.opt,
+      scoredOptions: ranked.map(r => ({ ...r.opt, score: Number((r.score * 100).toFixed(2)) }))
+    };
   }
 
   /**

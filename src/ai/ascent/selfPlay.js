@@ -1,8 +1,7 @@
 /**
- * Ascent training uses the SAME headless engine as all other NN tiers.
- * lookaheadDepth 1 = policy only (fastest); 2–5 = beam look-ahead.
+ * Ascent / NN Self-Play & Curriculum Runner — 100% Unified Netlist Engine (`runUnifiedSimGame`).
  */
-import { runHeadlessGame } from '../headless.js';
+import { runUnifiedSimGame } from '../../engine/aiPolicy.js';
 
 function summarize(res, net) {
   const seqs = (res.finalSeqs || []).map(f => (typeof f === 'object' ? f.seq : f));
@@ -14,65 +13,58 @@ function summarize(res, net) {
     ascendedSteps,
     ascentScore: net.ascentScore || 0,
     isDraw: !!res.isDraw,
-    nnWon: !res.isDraw && res.winnerId === 0
+    nnWon: !res.isDraw && res.winnerId === 0,
+    initialSnapshot: res.initialSnapshot,
+    commands: res.commands
   };
 }
 
 /**
- * One 2P self-play game on the headless engine.
- * Both seats share the same AscentNet (nn + ref_nn).
+ * One 2P self-play game on the Unified Netlist Engine.
+ * Seat 0 = live training net, Seat 1 = frozen opponent copy.
  */
 export function runAscentSelfPlayGame(net, {
   seed = null,
-  maxRounds = 50,
-  handLimitMode = '10-7',
-  lookaheadDepth = 1
+  maxRounds = 75,
+  handLimitMode = '10-7'
 } = {}) {
-  // Frozen copy as opponent — live net only trains seat 0 (stops +/− war on same weights)
   const frozen = new (net.constructor)(net.serialize());
-  const res = runHeadlessGame({
+  const res = runUnifiedSimGame({
     playerCount: 2,
     handLimitMode,
-    aiMode: 'nn_selfplay',
-    lookaheadDepth: Math.max(1, Math.min(5, Number(lookaheadDepth) || 1)),
-    nn: net,
-    refNN: frozen,
+    seatBrains: ['nn_large', 'nn_ref'],
+    nnBank: { nn: net, nnLarge: net, refNN: frozen },
     training: true,
+    trainSeat: 0,
     learnFromHeuristic: false,
-    maxRounds: Math.max(15, Math.min(75, maxRounds || 50)),
-    seed: seed != null ? seed : Math.floor(Math.random() * 1e9)
+    maxRounds: Math.max(15, Math.min(75, maxRounds || 75)),
+    seed: seed != null ? seed : Math.floor(Math.random() * 1e9) + 1
   });
   return summarize(res, net);
 }
 
 /**
- * One 2P curriculum game: AscentNet (seat 0) vs heuristic depth (seat 1).
+ * One 2P curriculum game on the Unified Netlist Engine: NN (seat 0) vs Heuristic D1-D6 (seat 1).
  */
 export function runAscentVsHeuristicGame(net, {
-  heuristicDepth = 2,
+  heuristicDepth = 6,
   seed = null,
-  maxRounds = 50,
-  handLimitMode = '10-7',
-  lookaheadDepth = 1
+  maxRounds = 75,
+  handLimitMode = '10-7'
 } = {}) {
-  const depth = Math.max(1, Math.min(6, Number(heuristicDepth) || 2));
-  const res = runHeadlessGame({
+  const depth = Math.max(1, Math.min(6, Number(heuristicDepth) || 6));
+  const res = runUnifiedSimGame({
     playerCount: 2,
     handLimitMode,
-    seatConfigs: [
-      { type: 'nn_ascent', depth: 5 },
-      { type: 'heuristic', depth }
-    ],
-    nnAscent: net,
-    nn: net,
-    lookaheadDepth: Math.max(1, Math.min(5, Number(lookaheadDepth) || 1)),
+    seatBrains: ['nn_large', `heuristic_${depth}`],
+    nnBank: { nn: net, nnLarge: net },
     training: true,
-    learnFromHeuristic: false,
-    maxRounds: Math.max(15, Math.min(75, maxRounds || 50)),
-    seed: seed != null ? seed : Math.floor(Math.random() * 1e9)
+    trainSeat: 0,
+    learnFromHeuristic: true,
+    maxRounds: Math.max(15, Math.min(75, maxRounds || 75)),
+    seed: seed != null ? seed : Math.floor(Math.random() * 1e9) + 1
   });
   return { ...summarize(res, net), sparDepth: depth };
 }
 
-// Re-export for any tooling that still imports apply from here
 export { applyHeadlessChaos, applyHeadlessAbility } from '../headless.js';

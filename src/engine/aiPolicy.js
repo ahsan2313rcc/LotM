@@ -42,16 +42,16 @@ export function formatBrainLabel(brainId) {
 function getBrainDepth(brainId) {
   if (!brainId) return 6;
   if (brainId.startsWith('heuristic_')) return Math.max(1, Math.min(6, Number(brainId.split('_')[1]) || 5));
-  if (brainId === 'nn_small' || brainId === 'nn_easy') return 4;
-  if (brainId === 'nn_medium' || brainId === 'nn_tabula') return 5;
-  return 6;
+  return 6; // All NN tiers use Grandmaster D6 as their netlist teacher prior
 }
 
 function getNNForBrain(brainId, nnBank) {
   if (!nnBank || !brainId) return null;
-  if (brainId === 'nn_small' || brainId === 'nn_easy') return nnBank.nnSmall || null;
-  if (brainId === 'nn_medium' || brainId === 'nn_tabula') return nnBank.nnMedium || null;
-  if (brainId === 'nn_large' || brainId === 'nn_hard' || brainId === 'nn_ascent') return nnBank.nnLarge || null;
+  if (brainId === 'nn_ref') return nnBank.refNN || nnBank.nn || null;
+  if (brainId === 'nn_small' || brainId === 'nn_easy') return nnBank.nnSmall || nnBank.nnEasy || nnBank.nn || null;
+  if (brainId === 'nn_medium' || brainId === 'nn_tabula') return nnBank.nnMedium || nnBank.nnTabula || nnBank.nn || null;
+  if (brainId === 'nn_large' || brainId === 'nn_hard' || brainId === 'nn_ascent') return nnBank.nnLarge || nnBank.nnHard || nnBank.nnAscent || nnBank.nn || null;
+  if (brainId === 'nn') return nnBank.nn || nnBank.nnLarge || nnBank.nnMedium || nnBank.nnSmall || null;
   return null;
 }
 
@@ -346,7 +346,7 @@ function scoreChaosCommand(state, pl, majorId, targetId, depth) {
  *   D6 : Grandmaster (late-game 1/2/3/10 hoarding, Sword-proof Bag shielding + Knight holding,
  *        Grave-aware Cups, Pentacle draw velocity, cheapest-win Trick lookahead, tempo Ascension)
  */
-export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = null) {
+export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = null, opts = {}) {
   const legal = getLegalCommands(state);
   const cmds = legal.commands || [];
   const brainLabel = formatBrainLabel(brainId);
@@ -367,6 +367,7 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
   const pl = state.players[seat];
   const depth = getBrainDepth(brainId);
   const nn = getNNForBrain(brainId, nnBank);
+  const hasNativeNetlistNN = !!(nn && typeof nn.selectNetlistCommand === 'function');
 
   // ==================== DEPTH 1: PURE DETERMINISTIC RANDOM NOVICE ====================
   if (!nn && depth === 1) {
@@ -398,13 +399,19 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
   const nextSeq = Math.max(1, pl.seq - 1);
   const maxP = pl.mods?.maxBag || 3;
 
-  // Ask the neural network (BrowserRLNet) for its preferred card code in this phase!
+  // Legacy card-only NN fallback (CardIdNeuralNet / TabulaNet / LotmNeuralNet);
+  // Native BrowserRLNet uses nn.selectNetlistCommand() across ALL phases at the end of scoring!
   let nnPreferredCode = null;
-  if (nn && typeof nn.selectCard === 'function' && !legal.pendingType) {
+  if (nn && !hasNativeNetlistNN && typeof nn.selectCard === 'function' && !legal.pendingType) {
     try {
-      const nnOpts = { training: false, exploreRate: 0, handLimitMode: state.handLimitMode || '10-7' };
+      const nnOpts = {
+        training: !!opts.training,
+        exploreRate: opts.exploreRate || 0,
+        trajectory: opts.trajectory || null,
+        handLimitMode: state.handLimitMode || '10-7'
+      };
       if (state.phase === 'BAG' && pl.hand.length > 0) {
-        const cands = pl.hand.filter(c => c.type === 'minor' && (c.rank <= pl.seq || c.rank === 10 || (pl.bag.length < 2 && c.rank === 11)));
+        const cands = pl.hand.filter(c => c.type === 'minor' && (c.rank <= pl.seq || c.rank === 10));
         const picked = cands.length > 0 ? nn.selectCard(state, seat, cands, 'bag', nnOpts) : null;
         if (picked) nnPreferredCode = cardCode(picked);
       } else if (state.phase === 'DRAFT' && state.centerDraft.length > 0) {
@@ -1091,12 +1098,35 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const chosen = scored[0];
+  const teacherOpt = scored[0];
+  let chosen = teacherOpt;
+  let finalScored = scored;
+
+  // Native Unified Netlist NN decision (all phases: BAG, DRAFT, TRICK, Ability, Chaos, REWARD, ASCEND, TRIM, INTERRUPT)
+  if (hasNativeNetlistNN) {
+    try {
+      const nnRes = nn.selectNetlistCommand(state, seat, scored, teacherOpt, {
+        training: !!opts.training,
+        exploreRate: opts.exploreRate || 0,
+        trajectory: opts.trajectory || null,
+        teacherTrajectory: opts.teacherTrajectory || null,
+        handLimitMode: state.handLimitMode || '10-7',
+        rng: opts.rng || null
+      });
+      if (nnRes?.chosenOpt) {
+        chosen = nnRes.chosenOpt;
+        if (nnRes.scoredOptions) finalScored = nnRes.scoredOptions;
+      }
+    } catch (_) {
+      chosen = teacherOpt;
+    }
+  }
+
   return {
     cmd: chosen.cmd,
     chosenOption: chosen,
-    scoredOptions: scored.slice(0, 16),
-    totalOptions: scored.length,
+    scoredOptions: finalScored.slice(0, 16),
+    totalOptions: finalScored.length,
     seat,
     phase: state.phase,
     pendingType: legal.pendingType,
@@ -1105,21 +1135,30 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
 }
 
 /**
- * LEAN SINGLE-ENGINE SIMULATOR (Option A Reproducible + Full Telemetry Scraping).
- * Used by Matchup Simulator & 22×22 Round Robin so 100% of games run on the EXACT
- * same Unified Netlist Engine! Stores initialSnapshot + commands so ANY simulated
- * game can be opened in Netlist-Only Viewer or Visual Replay Studio.
+ * LEAN SINGLE-ENGINE SIMULATOR & RL TRAINER (Option A Reproducible + Full Telemetry Scraping).
+ * Used by Matchup Simulator, 22×22 Round Robin, AND Browser/CLI NN RL Training so 100% of
+ * play, evaluation, and training games run on the EXACT same Unified Netlist Engine!
+ * Stores initialSnapshot + commands so ANY simulated or training game can be opened in
+ * Netlist-Only Viewer or Visual Replay Studio.
  */
 export function runUnifiedSimGame({
   playerCount = 2,
   seatBrains = ['nn_small', 'heuristic_6', 'heuristic_5', 'heuristic_4'],
   nnBank = null,
+  nn = null,
   pathways = null,
   seed = 12345,
   handLimitMode = '10-7',
   maxRounds = 75,
-  maxSteps = 1600
+  maxSteps = 1600,
+  initialDealerIdx = null,
+  training = false,
+  learnFromHeuristic = false,
+  exploreRate = null,
+  trainSeat = null
 } = {}) {
+  const effNNBank = nnBank ? (nn ? { nn, ...nnBank } : nnBank) : (nn ? { nn } : null);
+
   let state = createInitialState({
     playerCount,
     pathways,
@@ -1127,6 +1166,12 @@ export function runUnifiedSimGame({
     seed,
     handLimitMode
   });
+
+  if (initialDealerIdx != null && Number.isFinite(initialDealerIdx)) {
+    state.dealerIdx = ((initialDealerIdx % playerCount) + playerCount) % playerCount;
+    const active = state.players.map(p => p.id);
+    state.activeSeat = active[state.dealerIdx] ?? 0;
+  }
 
   state.players.forEach((p, idx) => {
     const b = seatBrains[idx] || 'heuristic_6';
@@ -1136,6 +1181,27 @@ export function runUnifiedSimGame({
 
   const initialSnapshot = stateToNetlist(state);
   const commands = [];
+
+  // Per-seat RL training trackers (trajectories + dense Ascension rewards)
+  const learners = [];
+  if (training && effNNBank) {
+    for (let i = 0; i < playerCount; i++) {
+      if (trainSeat != null && i !== trainSeat) continue;
+      const b = seatBrains[i] || 'heuristic_6';
+      const seatNN = getNNForBrain(b, effNNBank);
+      if (seatNN && typeof seatNN.trainEpisode === 'function') {
+        learners.push({
+          seat: i,
+          nn: seatNN,
+          trajectory: [],
+          teacherTrajectory: learnFromHeuristic ? [] : null,
+          denseReward: 0,
+          ascendReward: seatNN.ascendReward || 0.08
+        });
+      }
+    }
+  }
+  const learnerBySeat = new Map(learners.map(l => [l.seat, l]));
 
   // Telemetry accumulators scraped directly from unified engine steps & output netlist
   const suitCounts = { swords: 0, wands: 0, pentacles: 0, cups: 0 };
@@ -1190,10 +1256,19 @@ export function runUnifiedSimGame({
 
     const actingSeat = state.pending ? state.pending.seat : state.activeSeat;
     const brainId = seatBrains[actingSeat] || 'heuristic_6';
-    const decision = chooseNetlistAICommand(state, brainId, nnBank);
+    const learner = learnerBySeat.get(actingSeat) || null;
+    const aiOpts = learner ? {
+      training: true,
+      exploreRate: exploreRate != null ? exploreRate : (learner.nn.epsilon ?? 0.12),
+      trajectory: learner.trajectory,
+      teacherTrajectory: learner.teacherTrajectory,
+      rng: () => detUnit(state, actingSeat, steps + 997)
+    } : {};
+    const decision = chooseNetlistAICommand(state, brainId, effNNBank, aiOpts);
     if (!decision.cmd) break;
 
     const prevPhase = state.phase;
+    const prevSeqs = learners.length > 0 ? state.players.map(pl => pl.seq) : null;
     const cmd = decision.cmd;
 
     // Scrape command-level telemetry before executing
@@ -1239,6 +1314,18 @@ export function runUnifiedSimGame({
     state = res.state;
     steps++;
 
+    // Dense Ascension reward shaping for RL learners
+    if (prevSeqs) {
+      for (const l of learners) {
+        for (let i = 0; i < state.players.length; i++) {
+          const delta = prevSeqs[i] - state.players[i].seq;
+          if (delta > 0) {
+            l.denseReward += (i === l.seat ? 1 : -1) * l.ascendReward * delta;
+          }
+        }
+      }
+    }
+
     // Scrape output netlist lines for exact events (Ascension, Trick win, Mental Break)
     for (const line of res.outNetlist) {
       if (line.includes('MB()') || /^#\d+x\s*\(/.test(line)) {
@@ -1277,7 +1364,28 @@ export function runUnifiedSimGame({
     }
   }
 
+  const finalRounds = Math.min(state.round, maxRounds);
+
+  // Train RL learner(s) on their full Netlist episode trajectory + dense Ascension rewards!
+  if (training && learners.length > 0) {
+    for (const l of learners) {
+      const won = !isDraw && winnerId === l.seat;
+      const lost = !isDraw && winnerId != null && winnerId !== l.seat;
+      const speedBonus = won && wonBySeq0 ? Math.max(0, (1 - finalRounds / Math.max(20, maxRounds)) * 0.25) : 0;
+      const terminalReward = won ? (1.0 + speedBonus) : lost ? -1.0 : 0.0;
+      const totalReward = Math.max(-1.8, Math.min(1.8, terminalReward + l.denseReward));
+      try {
+        l.nn.trainEpisode(l.trajectory, totalReward);
+        if (learnFromHeuristic && l.teacherTrajectory?.length && typeof l.nn.imitateTrajectory === 'function') {
+          l.nn.imitateTrajectory(l.teacherTrajectory, 0.25);
+        }
+      } catch (_) { /* ignore malformed custom net */ }
+    }
+  }
+
   const comebackWin = winnerId != null && (pStats[winnerId]?.maxDeficit || 0) >= 2;
+  const winSeatBrain = winnerId != null ? (seatBrains[winnerId] || '') : '';
+  const winnerBrain = winnerId == null ? null : (winSeatBrain.startsWith('nn') ? 'nn' : 'heuristic');
 
   return {
     ok: true,
@@ -1286,10 +1394,11 @@ export function runUnifiedSimGame({
     seatBrains: seatBrains.slice(0, playerCount),
     handLimitMode,
     winnerId,
+    winnerBrain,
     isDraw,
     wonBySeq0,
     comebackWin,
-    rounds: Math.min(state.round, maxRounds),
+    rounds: finalRounds,
     steps,
     digestedAscends,
     undigestedAscends,

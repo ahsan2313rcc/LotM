@@ -28,7 +28,7 @@ import {
   extractBoardFeatures, extractCardIdFeatures, getCardUniqueId, buildCardKeySigns
 } from './ai/features.js';
 import {
-  pickDiscardCardIdx, discardSmart, applyHeadlessAbility, applyHeadlessChaos, runHeadlessGame
+  pickDiscardCardIdx, discardSmart, applyHeadlessAbility, applyHeadlessChaos
 } from './ai/headless.js';
 import {
   executeChaosEvent as unifiedChaosEvent,
@@ -40,6 +40,7 @@ import {
   stateToNetlist,
   netlistToState,
   parseAnyNetlistToReplayFrames,
+  chooseNetlistAICommand,
   runUnifiedSimGame
 } from './engine/index.js';
 import { makePolicyNet, isPolicyNet } from './ai/PolicyNet.js';
@@ -653,6 +654,32 @@ export default function App() {
     return selectCardLivePolicy(net, state, pId, candidates, phaseTag);
   }
 
+  // Unified Netlist AI bridge for Live UI Matches & Spectator Mode (NN Small/Medium/Large + Heuristic D1-D6)
+  function buildLiveNNBank() {
+    return {
+      nnSmall: nnSmallRef.current,
+      nnMedium: nnMediumRef.current,
+      nnLarge: nnLargeRef.current
+    };
+  }
+
+  function decideLiveNetlistCommand(s, seatId, phaseOverride = null) {
+    const pl = s.players?.[seatId];
+    const brainId = pl?.brain || aiBrainMode || 'heuristic_6';
+    const uState = {
+      ...s,
+      phase: phaseOverride || s.phase,
+      activeSeat: seatId,
+      pending: null,
+      handLimitMode: s.handLimitMode || handLimitMode || '10-7',
+      bagDoneSeats: s.bagDoneSeats || [],
+      ascendDoneSeats: s.ascendDoneSeats || [],
+      rngState: s.rngState || ((((s.round || 1) * 2654435761) ^ ((s.logs?.length || 0) * 1013904223) ^ ((seatId + 1) * 1597334677)) >>> 0) || 1,
+      netlistLog: s.netlistLog || []
+    };
+    return chooseNetlistAICommand(uState, brainId, buildLiveNNBank());
+  }
+
   // Activate the Suit Action of a Knight or Queen whenever played as an Instant Interrupt!
   function applyInstantFaceSuitAction(s, blocker, attacker, faceCard) {
     if (!faceCard || s.roundMods?.cancelSuitActions) return;
@@ -712,72 +739,40 @@ export default function App() {
         continue;
       }
 
-      // AI Phase 1 Bag Tucking (respects selected Heuristic Depth 1-6 / NN Easy / NN Medium!)
-      const maxP = p.mods.maxBag || 3;
-      if (!p.isHuman && p.bag.length > 0 && !p.mods.savantSubtract) {
-        for (let pi = p.bag.length - 1; pi >= 0; pi--) {
-          const pc = p.bag[pi];
-          if (pc.type === 'minor' && pc.rank <= 9 && pc.rank > p.seq) {
-            const evicted = p.bag.splice(pi, 1)[0];
-            s.grave.unshift(evicted);
-            s.logs = addLog(s.logs, `${p.name} discarded stale ${cardShortName(evicted)} from Bag.`, 'muted', `${pCode(p.id)}: -/${cardCode(evicted)}`);
-          }
-        }
-      }
-      if (!p.isHuman && p.hand.length >= 2) {
-        const seatBrain = p.brain || aiBrainMode;
-        const evalAscent = isAscentBrain(seatBrain) ? makeAscentNet() : null;
-        const evalHard = evalAscent ? null : makeCardNet(seatBrain);
-        if (!findValidAscensionSubset(p.bag, p.seq, p.mods)) {
-          const hNums = p.hand.filter(c => c.type === 'minor' && ((c.rank >= 1 && c.rank <= p.seq) || c.rank === 10));
-          const comb = [...p.bag, ...hNums];
-          let bestSub = null;
-          const lim = Math.min(comb.length, 10);
-          for (let mask = 1; mask < (1 << lim); mask++) {
-            const sub = [];
-            for (let b = 0; b < lim; b++) if (mask & (1 << b)) sub.push(comb[b]);
-            if (sub.length > maxP) continue;
-            if (checkAscensionMath(sub, p.seq, p.mods).valid) {
-              const fromH = sub.filter(c => p.hand.some(h => h.uid === c.uid));
-              if (p.hand.length - fromH.length >= (p.seq === 1 ? 0 : 1)) {
-                if (!bestSub || fromH.length < bestSub.fromH.length) bestSub = { sub, fromH };
-              }
-            }
-          }
-          if (bestSub) {
-            const keepSet = new Set(bestSub.sub.map(c => c.uid));
-            while (p.bag.length + bestSub.fromH.length > maxP) {
-              const rIdx = p.bag.findIndex(c => !keepSet.has(c.uid));
-              if (rIdx === -1) break;
-              const droppedP = p.bag.splice(rIdx, 1)[0];
-              s.grave.unshift(droppedP);
-              s.logs = addLog(s.logs, `${p.name} discarded ${cardShortName(droppedP)} from Bag.`, 'muted', `${pCode(p.id)}: -/${cardCode(droppedP)}`);
-            }
-            for (const hc of bestSub.fromH) {
-              if (p.bag.length < maxP) {
-                p.hand = p.hand.filter(c => c.uid !== hc.uid);
-                p.bag.push(hc);
-                const tuckDesc = s.spectatorMode ? cardShortName(hc) : '1 face-down card';
-                s.logs = addLog(s.logs, `${p.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(hc)}`);
-              }
-            }
-          } else if (p.bag.length < maxP) {
-            let pick = null;
-            const cands = p.hand.filter(c => c.type === 'minor' && (c.rank <= p.seq || c.rank === 10 || (p.bag.length < 2 && c.rank === 11)));
-            if (evalAscent && cands.length > 0) {
-              pick = selectCardLiveAscent(evalAscent, s, p.id, cands, 'bag');
-            } else if (evalHard && cands.length > 0) {
-              pick = selectCardLiveHard(evalHard, s, p.id, cands, 'bag');
-            } else {
-              const nonTen = hNums.filter(c => c.rank !== 10).sort((a, b) => b.rank - a.rank);
-              pick = nonTen[0] || (p.bag.length < 2 ? p.hand.find(c => c.type === 'minor' && c.rank === 11) : null);
-            }
-            if (pick) {
-              p.hand = p.hand.filter(c => c.uid !== pick.uid);
-              p.bag.push(pick);
-              const tuckDesc = s.spectatorMode ? cardShortName(pick) : '1 face-down card';
-              s.logs = addLog(s.logs, `${p.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(pick)}`);
-            }
+      // AI Phase 1 Bag Phase — Unified Netlist AI (NN Small/Medium/Large & Heuristic D1-D6)
+      if (!p.isHuman) {
+        const maxP = p.mods.maxBag || 3;
+        for (let iter = 0; iter < 8; iter++) {
+          const curP = s.players[p.id];
+          if (!curP || curP.skippedThisRound) break;
+          const dec = decideLiveNetlistCommand(s, p.id, 'BAG');
+          const opt = dec?.chosenOption;
+          if (!opt || opt.category === 'phase') break;
+          if (opt.category === 'bag' && opt.cmd.includes('+/')) {
+            const code = opt.meta?.cardCode;
+            const hc = curP.hand.find(c => cardCode(c) === code);
+            if (!hc || curP.bag.length >= maxP) break;
+            curP.hand = curP.hand.filter(c => c.uid !== hc.uid);
+            curP.bag.push(hc);
+            const tuckDesc = s.spectatorMode ? cardShortName(hc) : '1 face-down card';
+            s.logs = addLog(s.logs, `${curP.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(hc)}`);
+          } else if (opt.category === 'bag' && opt.cmd.includes('-/')) {
+            const code = opt.meta?.cardCode;
+            const bIdx = curP.bag.findIndex(c => cardCode(c) === code);
+            if (bIdx === -1) break;
+            const droppedP = curP.bag.splice(bIdx, 1)[0];
+            s.grave.unshift(droppedP);
+            s.logs = addLog(s.logs, `${curP.name} discarded ${cardShortName(droppedP)} from Bag.`, 'muted', `${pCode(p.id)}: -/${cardCode(droppedP)}`);
+          } else if (opt.category === 'chaos') {
+            const m = opt.cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
+            const cid = m ? Number(m[1]) : null;
+            const tid = m && m[2] ? Number(m[2]) - 1 : null;
+            const maj = cid != null ? curP.hand.find(c => c.type === 'major' && c.majorId === cid) : null;
+            if (!maj) break;
+            s = resolveChaosEvent(s, p.id, maj, tid);
+            if (s.pendingInteraction || s.winnerId !== null) break;
+          } else {
+            break;
           }
         }
       }
@@ -1449,14 +1444,40 @@ export default function App() {
     s.phase = 'ASCEND';
     s.logs = addLog(s.logs, `Phase 5: Ascension Phase — spend Bag ingredients to Ascend, or proceed to next round.`, 'info', `A${s.round}=`, { newPhase: true });
 
-    // AI Ascension check (once per turn — ascendedThisRound enforced inside performAscension)
+    // AI Ascension check — Unified Netlist AI (supports Ascend Chaos + remaining-Bag-aware subset selection!)
     for (const p of s.players) {
       if (!p.isHuman && !p.mods.ascendLocked && !p.ascendedThisRound && p.seq > 0) {
-        const pool = p.mods.handAscend ? [...p.bag, ...p.hand] : p.bag;
-        const subset = findValidAscensionSubset(pool, p.seq, p.mods);
-        if (subset && (p.actingDone || p.hand.length >= 5 || p.seq <= 2)) {
-          s = performAscension(s, p.id, subset.map(c => c.uid));
-          if (s.winnerId !== null) return s;
+        for (let iter = 0; iter < 3; iter++) {
+          const curP = s.players[p.id];
+          if (!curP || curP.ascendedThisRound || curP.seq <= 0) break;
+          const dec = decideLiveNetlistCommand(s, p.id, 'ASCEND');
+          const opt = dec?.chosenOption;
+          if (!opt || opt.category === 'phase') break;
+          if (opt.category === 'chaos') {
+            const m = opt.cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
+            const cid = m ? Number(m[1]) : null;
+            const tid = m && m[2] ? Number(m[2]) - 1 : null;
+            const maj = cid != null ? curP.hand.find(c => c.type === 'major' && c.majorId === cid) : null;
+            if (!maj) break;
+            s = resolveChaosEvent(s, p.id, maj, tid);
+            if (s.pendingInteraction || s.winnerId !== null) return s;
+          } else if (opt.category === 'ascend') {
+            const codes = opt.meta?.cards || [];
+            const pool = curP.mods.handAscend ? [...curP.bag, ...curP.hand] : curP.bag;
+            const pickedUids = [];
+            const used = new Set();
+            for (const code of codes) {
+              const hit = pool.find(c => cardCode(c) === code && !used.has(c.uid));
+              if (hit) { used.add(hit.uid); pickedUids.push(hit.uid); }
+            }
+            if (pickedUids.length === codes.length && pickedUids.length > 0) {
+              s = performAscension(s, p.id, pickedUids);
+              if (s.winnerId !== null) return s;
+            }
+            break;
+          } else {
+            break;
+          }
         }
       }
     }
@@ -1626,27 +1647,10 @@ export default function App() {
               players: prev.players.map(x => ({ ...x, hand: [...x.hand] })),
               centerDraft: [...prev.centerDraft]
             };
-            // Draft using per-seat brain (spectator) or global Opponent Brain
-            const seatBrain = p.brain || aiBrainMode;
-            let pick = s.centerDraft[0];
-            if (seatBrain === 'nn_small' || seatBrain === 'nn_medium' || seatBrain === 'nn_easy' || seatBrain === 'nn_ascent' || seatBrain === 'nn_tabula' || seatBrain === 'nn_hard') {
-              const net = seatBrain === 'nn_large' || seatBrain === 'nn_hard' || seatBrain === 'nn_ascent' ? nnLargeRef.current
-                : seatBrain === 'nn_medium' || seatBrain === 'nn_tabula' ? nnMediumRef.current
-                  : nnSmallRef.current;
-              pick = selectCardLivePolicy(net, s, dId, s.centerDraft, 'draft') || s.centerDraft[0];
-            } else {
-              const hDepth = seatBrain.startsWith('heuristic_') ? (Number(seatBrain.split('_')[1]) || 6) : 5;
-              let bestSc = -999;
-              for (const c of s.centerDraft) {
-                let sc = c.type === 'major' ? 9 : (c.rank <= 10 ? c.rank : 6);
-                if (c.type === 'minor' && (c.rank <= p.seq || c.rank === 10)) {
-                  if (hDepth >= 2 && findValidAscensionSubset([...p.bag, c], p.seq, p.mods)) sc += 30;
-                  if (hDepth >= 3 && (c.rank === p.seq || c.rank === 10)) sc += 24;
-                  if (hDepth >= 6 && c.rank === 1 && !p.hand.some(h => h.rank === 1)) sc += 26;
-                }
-                if (sc > bestSc) { bestSc = sc; pick = c; }
-              }
-            }
+            // Draft via Unified Netlist AI (NN Small/Medium/Large & Heuristic D1-D6)
+            const dec = decideLiveNetlistCommand(s, dId, 'DRAFT');
+            const pickCode = dec?.chosenOption?.meta?.cardCode;
+            const pick = (pickCode && s.centerDraft.find(c => cardCode(c) === pickCode)) || s.centerDraft[0];
             s.centerDraft = s.centerDraft.filter(c => c.uid !== pick.uid);
             s.players[dId].hand.push(pick);
             s.logs = addLog(s.logs, `${p.name} drafted ${cardShortName(pick)}.`, 'muted', `${pCode(dId)}: D+${cardCode(pick)}`);
@@ -1692,113 +1696,63 @@ export default function App() {
             if (!p || p.isHuman) return prev;
             let s = prev;
 
-            const seatBrain = p.brain || aiBrainMode;
-            let activeNet = null;
-            try {
-              if (seatBrain === 'nn_large' || seatBrain === 'nn_hard' || seatBrain === 'nn_ascent') activeNet = nnLargeRef.current;
-              else if (seatBrain === 'nn_medium' || seatBrain === 'nn_tabula') activeNet = nnMediumRef.current;
-              else if (seatBrain === 'nn_small' || seatBrain === 'nn_easy') activeNet = nnSmallRef.current;
-            } catch (_) { activeNet = null; }
-            const useTrainedNN = !!(activeNet && (isBrowserRLNet(activeNet) || isPolicyNet(activeNet)));
-            const isAscentPolicy = useTrainedNN;
-            const isCardPolicy = useTrainedNN;
-            const hDepth = seatBrain.startsWith('heuristic_') ? (Number(seatBrain.split('_')[1]) || 6) : 5;
-            const liveObs = () => null;
-            const liveQuery = (headEasy, headHard) => {
-              if (!activeNet || !(isBrowserRLNet(activeNet) || isPolicyNet(activeNet))) return false;
-              try {
-                return queryPolicyYesNo(activeNet, s, aId, 'meta_yesno');
-              } catch (_) { return false; }
-            };
-            const pickTargetPolicy = (opps) => {
-              if (!activeNet || !opps?.length) return opps?.[0] || null;
-              if (isBrowserRLNet(activeNet)) {
-                const items = opps.map((o, i) => ({ kind: 'play', card: null, targetId: o.id, targetRel: i }));
-                const pick = activeNet.pickCandidate(s, aId, items, { training: false, exploreRate: 0 });
-                return opps.find(o => o.id === pick?.targetId) || opps[0];
+            // Execute up to 4 pre-play Netlist commands (Ability / Instant Chaos) followed by Trick Card Play
+            for (let iter = 0; iter < 5; iter++) {
+              const currP = s.players[aId];
+              if (!currP || currP.hand.length === 0) {
+                const nextIdx = s.trickTurnIdx + 1;
+                let nextS = { ...s, trickTurnIdx: nextIdx };
+                if (nextS.trickTurnIdx >= nextS.trickOrder.length) {
+                  const winPlay = evaluateTrickWinner(nextS.trickPlays, nextS.trumpCard, nextS.roundMods);
+                  nextS.trickWinnerId = winPlay ? winPlay.playerId : 0;
+                  nextS.phase = 'TRICK_REWARD';
+                }
+                return nextS;
               }
-              if (!isPolicyNet(activeNet)) return opps[0];
-              try {
-                const pick = policyPick(activeNet, s, aId, 'target', { opps }, activeNet.tier === 'medium' ? 'medium' : 'small');
-                return pick?.opp || opps[0];
-              } catch (_) { return opps[0]; }
-            };
 
-            // AI plays Major Arcana Chaos Event (only when holding >= 2 cards so AI still has a card to play!)
-            const majorInHand = s.players[aId].hand.find(c => c.type === 'major');
-            const wantChaos = majorInHand && s.players[aId].hand.length >= 2 && (useTrainedNN ? liveQuery(3, 1) : (s.players[aId].hand.length >= 3 && Math.random() < 0.4));
-            if (wantChaos) {
-              const oppsC = s.players.filter(x => x.id !== aId && !x.skippedThisRound);
-              let target = oppsC.sort((a, b) => a.seq - b.seq)[0];
-              if (isAscentPolicy && oppsC.length > 1) { target = pickTargetPolicy(oppsC) || target; }
-              s = resolveChaosEvent(s, aId, majorInHand, target ? target.id : null);
-              // Pause immediately if Chaos opened a Human Interrupt / Choose Discard modal or changed phase!
-              if (s.pendingInteraction || s.phase !== 'TRICK' || s.winnerId !== null) return s;
-            }
+              const dec = decideLiveNetlistCommand(s, aId, 'TRICK');
+              const opt = dec?.chosenOption;
+              if (!opt) break;
 
-            // AI uses Sequence Ability (FREE while Undigested; 1-card Sanity Toll once Digested)
-            const recastNeed = s.players[aId].actingDone ? 1 : 0;
-            const wantAbil = !s.players[aId].abilityUsed && s.players[aId].hand.length >= (recastNeed > 0 ? 3 : 2) && (
-              useTrainedNN ? liveQuery(2, 0) : (recastNeed === 0 ? true : (hDepth >= 2 && s.players[aId].hand.length >= 4))
-            );
-            if (wantAbil) {
-              const oppsA = s.players.filter(x => x.id !== aId && !x.skippedThisRound);
-              let target = oppsA.sort((a, b) => a.seq - b.seq)[0];
-              if (isAscentPolicy && oppsA.length > 1) { target = pickTargetPolicy(oppsA) || target; }
-              s = executeSequenceAbility(s, aId, target ? target.id : null);
-              // Pause immediately if Ability opened a Human modal, rebooted trick turn order, or changed phase!
-              if (s.pendingInteraction || s.phase !== 'TRICK' || s.winnerId !== null || s.trickOrder[s.trickTurnIdx] !== aId) return s;
-            }
-
-            // AI picks ANY card in Hand to play into Trick (Minor OR Major Arcana are legal!)
-            const currP = s.players[aId];
-            if (!currP || currP.hand.length === 0) {
-              const nextIdx = s.trickTurnIdx + 1;
-              let nextS = { ...s, trickTurnIdx: nextIdx };
-              if (nextS.trickTurnIdx >= nextS.trickOrder.length) {
-                const winPlay = evaluateTrickWinner(nextS.trickPlays, nextS.trumpCard, nextS.roundMods);
-                nextS.trickWinnerId = winPlay ? winPlay.playerId : 0;
-                nextS.phase = 'TRICK_REWARD';
+              if (opt.category === 'ability') {
+                const targetId = opt.meta?.targetId ?? null;
+                s = executeSequenceAbility(s, aId, targetId);
+                if (s.pendingInteraction || s.phase !== 'TRICK' || s.winnerId !== null || s.trickOrder[s.trickTurnIdx] !== aId) return s;
+                continue;
               }
-              return nextS;
+              if (opt.category === 'chaos') {
+                const m = opt.cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
+                const cid = m ? Number(m[1]) : null;
+                const tid = m && m[2] ? Number(m[2]) - 1 : null;
+                const maj = cid != null ? currP.hand.find(c => c.type === 'major' && c.majorId === cid) : null;
+                if (!maj) break;
+                s = resolveChaosEvent(s, aId, maj, tid);
+                if (s.pendingInteraction || s.phase !== 'TRICK' || s.winnerId !== null) return s;
+                continue;
+              }
+              if (opt.category === 'play') {
+                const chosenCard = currP.hand.find(c => cardCode(c) === opt.meta?.cardCode) || currP.hand[0];
+                const oppsLive = s.players.filter(x => x.id !== aId && !x.skippedThisRound);
+                const bestTargetId = opt.meta?.targetId != null
+                  ? opt.meta.targetId
+                  : (oppsLive.length > 0 ? oppsLive.sort((a, b) => a.seq - b.seq)[0].id : null);
+                return playTrickCard(s, aId, chosenCard, bestTargetId);
+              }
+              break;
             }
 
-            const legal = [...currP.hand];
-            let chosenCard = legal[0];
-            if (isAscentPolicy) {
-              try {
-                chosenCard = selectCardLiveAscent(activeNet, s, aId, legal, 'trick') || legal[0];
-              } catch (_) { chosenCard = legal[0]; }
-            } else if (isCardPolicy) {
-              try {
-                chosenCard = selectCardLiveHard(activeNet, s, aId, legal, 'trick') || legal[0];
-              } catch (_) { chosenCard = legal[0]; }
-            } else {
-              const tSuit = (!s.roundMods.abolishTrump && !s.roundMods.noTrumpChariot && s.trumpCard) ? getCardSuit(s.trumpCard) : null;
-              legal.sort((a, b) => {
-                const sc = (c) => {
-                  if (c.type === 'major') return (s.trumpCard?.type === 'major' ? 14 : 4) + (c.majorId || 0) * 0.1;
-                  let v = c.rank <= 10 ? c.rank : (c.rank === 14 ? 8 : 5);
-                  if (tSuit && c.suit === tSuit && c.rank <= 10) v += 6;
-                  if (hDepth >= 4 && (c.rank <= currP.seq || c.rank === 10) && findValidAscensionSubset([...currP.bag, c], currP.seq, currP.mods)) v -= 25;
-                  if (hDepth >= 6 && (c.rank === 1 || (c.rank === 10 && currP.seq <= 4))) v -= 32;
-                  return v;
-                };
-                return sc(b) - sc(a);
-              });
-              chosenCard = legal[0];
-            }
+            const fallbackP = s.players[aId];
+            if (!fallbackP || fallbackP.hand.length === 0) return s;
             const oppsLive = s.players.filter(x => x.id !== aId && !x.skippedThisRound);
-            let bestTarget = oppsLive.length === 0 ? null : oppsLive.sort((a, b) => a.seq - b.seq)[0];
-            if (useTrainedNN && oppsLive.length > 1) { bestTarget = pickTargetPolicy(oppsLive) || bestTarget; }
-            return playTrickCard(s, aId, chosenCard, bestTarget ? bestTarget.id : null);
+            const bestTarget = oppsLive.length === 0 ? null : oppsLive.sort((a, b) => a.seq - b.seq)[0];
+            return playTrickCard(s, aId, fallbackP.hand[0], bestTarget ? bestTarget.id : null);
           });
         }, 620);
       }
       return;
     }
 
-    // Trick Reward AI
+    // Trick Reward AI — Unified Netlist AI (NN Small/Medium/Large & Heuristic D1-D6)
     if (game.phase === 'TRICK_REWARD') {
       const winner = game.players[game.trickWinnerId];
       if (winner && !winner.isHuman) {
@@ -1807,17 +1761,12 @@ export default function App() {
             if (!prev || prev.phase !== 'TRICK_REWARD') return prev;
             const w = prev.players[prev.trickWinnerId];
             if (!w || w.isHuman) return prev;
-            let doGamble = Math.random() < 0.35;
-            const seatBrain = w.brain || aiBrainMode;
-            if (isAscentBrain(seatBrain)) {
-              try {
-                const net = makeAscentNet();
-                if (net) doGamble = queryPolicyYesNo(net, prev, w.id, 'meta_yesno');
-              } catch (_) {}
-            }
-            if (doGamble) {
-              const guess = [SUITS[Math.floor(Math.random() * 4)]];
-              return resolveTrickReward(prev, 'gamble', guess);
+            const dec = decideLiveNetlistCommand(prev, w.id, 'TRICK_REWARD');
+            const cmd = dec?.cmd || '';
+            if (cmd && !cmd.endsWith('?0') && cmd.includes('?')) {
+              const suitMap = { S: 'swords', W: 'wands', P: 'pentacles', C: 'cups' };
+              const guessed = cmd.split('?')[1].split('/').map(k => suitMap[k]).filter(Boolean);
+              if (guessed.length > 0) return resolveTrickReward(prev, 'gamble', guessed);
             }
             return resolveTrickReward(prev, 'take_trump');
           });
@@ -2323,17 +2272,17 @@ export default function App() {
       const chunk = 40;
       for (let k = 0; k < chunk && idx < count && !stopTrainRef.current; k++, idx++) {
         const nnFirst = Math.random() < 0.5;
-        const seats = nnFirst
-          ? [{ type: brain, depth: 5 }, { type: 'heuristic', depth: 6 }]
-          : [{ type: 'heuristic', depth: 6 }, { type: brain, depth: 5 }];
-        const res = runHeadlessGame({
+        const seatBrains = nnFirst ? [brain, 'heuristic_6'] : ['heuristic_6', brain];
+        const res = runUnifiedSimGame({
           playerCount: 2,
           handLimitMode,
-          seatConfigs: seats,
-          nn: evalNN,
-          nnSmall: tier === 'small' ? evalNN : nnSmallRef.current,
-          nnMedium: tier === 'medium' ? evalNN : nnMediumRef.current,
-          nnLarge: tier === 'large' ? evalNN : nnLargeRef.current,
+          seatBrains,
+          nnBank: {
+            nn: evalNN,
+            nnSmall: tier === 'small' ? evalNN : nnSmallRef.current,
+            nnMedium: tier === 'medium' ? evalNN : nnMediumRef.current,
+            nnLarge: tier === 'large' ? evalNN : nnLargeRef.current
+          },
           training: false,
           seed: freshGameSeed(),
           initialDealerIdx: Math.floor(Math.random() * 2),
@@ -2559,19 +2508,19 @@ export default function App() {
       evalNet.epsilon = 0;
       for (let i = 0; i < vGames; i++) {
         const nnFirst = Math.random() < 0.5;
-        const seats = nnFirst
-          ? [{ type: brain, depth: 5 }, { type: 'heuristic', depth: vDepth }]
-          : [{ type: 'heuristic', depth: vDepth }, { type: brain, depth: 5 }];
+        const seatBrains = nnFirst ? [brain, `heuristic_${vDepth}`] : [`heuristic_${vDepth}`, brain];
         const seed = freshGameSeed();
         lastSeed = seed;
-        const res = runHeadlessGame({
+        const res = runUnifiedSimGame({
           playerCount: 2,
           handLimitMode,
-          seatConfigs: seats,
-          nn: evalNet,
-          nnSmall: tier === 'small' ? evalNet : nnSmallRef.current,
-          nnMedium: tier === 'medium' ? evalNet : nnMediumRef.current,
-          nnLarge: tier === 'large' ? evalNet : nnLargeRef.current,
+          seatBrains,
+          nnBank: {
+            nn: evalNet,
+            nnSmall: tier === 'small' ? evalNet : nnSmallRef.current,
+            nnMedium: tier === 'medium' ? evalNet : nnMediumRef.current,
+            nnLarge: tier === 'large' ? evalNet : nnLargeRef.current
+          },
           training: false,
           maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
           seed,
@@ -2636,26 +2585,26 @@ export default function App() {
       }
       const chunk = Math.min(tier === 'large' ? 2 : 4, count - done);
       for (let i = 0; i < chunk; i++) {
-        // Short warmup vs weaker heuristic, then full train depth (real learning vs D6)
+        // Short warmup vs weaker heuristic, then full train depth (real Unified Netlist RL vs Grandmaster D6!)
         const frac = done / Math.max(1, count);
         const currDepth = frac < 0.15 ? Math.min(depth, 4) : depth;
         const seed = freshGameSeed();
         lastSeed = seed;
         const nnFirst = Math.random() < 0.5;
-        const seats = nnFirst
-          ? [{ type: brain, depth: 5 }, { type: 'heuristic', depth: currDepth }]
-          : [{ type: 'heuristic', depth: currDepth }, { type: brain, depth: 5 }];
-        const res = runHeadlessGame({
+        const seatBrains = nnFirst ? [brain, `heuristic_${currDepth}`] : [`heuristic_${currDepth}`, brain];
+        const res = runUnifiedSimGame({
           playerCount: 2,
           handLimitMode,
-          seatConfigs: seats,
-          nn,
-          nnSmall: nnSmallRef.current,
-          nnMedium: nnMediumRef.current,
-          nnLarge: nnLargeRef.current,
-          nnEasy: nnSmallRef.current,
+          seatBrains,
+          nnBank: {
+            nn,
+            nnSmall: tier === 'small' ? nn : nnSmallRef.current,
+            nnMedium: tier === 'medium' ? nn : nnMediumRef.current,
+            nnLarge: tier === 'large' ? nn : nnLargeRef.current
+          },
           training: true,
           learnFromHeuristic: true,
+          trainSeat: nnFirst ? 0 : 1,
           maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
           seed,
           initialDealerIdx: Math.floor(Math.random() * 2)

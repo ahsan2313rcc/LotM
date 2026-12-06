@@ -50,7 +50,7 @@ function phaseBucket(phase) {
   if (ph.includes('REWARD') || ph.includes('GAMBLE')) return 'pr';
   if (ph.includes('ASCEND')) return 'pa';
   if (ph.includes('INTERRUPT')) return 'pi';
-  if (ph.includes('DISCARD')) return 'px';
+  if (ph.includes('DISCARD') || ph.includes('TRIM')) return 'px';
   return 'pt';
 }
 
@@ -240,7 +240,7 @@ export function extractLarge(state, seat, handLimitMode = '10-7') {
   v[89] = (p.hand || []).some(c => c.type === 'major') ? 1 : 0;
   v[90] = p.abilityUsed ? 1 : 0;
   v[91] = opp?.abilityUsed ? 1 : 0;
-  v[92] = state.pendingInteraction ? 1 : 0;
+  v[92] = (state.pending || state.pendingInteraction) ? 1 : 0;
   v[93] = (state.centerDraft?.length || 0) > 0 ? 1 : 0;
   v[94] = (state.grave?.length || 0) > 0 ? 1 : 0;
   v[95] = (p.pathwayId ?? 0) / 21;
@@ -389,7 +389,7 @@ export function hashStateLarge(state, seat) {
   const abil = `${p.abilityUsed ? 1 : 0}${((state.players || []).find(o => o.id !== seat)?.abilityUsed) ? 1 : 0}`;
   const center = (state.centerDraft?.length || 0) > 0 ? 'c1' : 'c0';
   const grave = (state.grave?.length || 0) > 0 ? 'g1' : 'g0';
-  const pending = state.pendingInteraction ? 'x1' : 'x0';
+  const pending = (state.pending || state.pendingInteraction) ? 'x1' : 'x0';
   return `${base}|u${abil}|${center}|${grave}|${pending}`;
 }
 
