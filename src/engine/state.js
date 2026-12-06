@@ -230,18 +230,37 @@ export function createInitialState({
 // ============================================================================
 export function pickWorstCardIdx(hand, seq = 9) {
   if (!hand || hand.length === 0) return -1;
+  const nextSeq = Math.max(1, seq - 1);
   let worstIdx = 0;
   let worstSc = 999;
   for (let i = 0; i < hand.length; i++) {
     const c = hand[i];
-    const sc = c.type === 'major'
-      ? 7
-      : (c.rank === 10 ? 22
-        : c.rank === 1 ? 20
-          : c.rank === seq ? 18
-            : (c.rank === 2 && seq >= 2) ? 15
-              : (c.rank === 12 || c.rank === 13) ? 10
-                : c.rank <= seq ? 6 : 2);
+    let sc;
+    if (c.type === 'major') {
+      sc = (c.majorId === 19 || c.majorId === 17 || c.majorId === 9) ? 12
+        : (c.majorId === 10 || c.majorId === 11) ? 8
+          : 4;
+    } else if (c.rank === 10) {
+      sc = 24;
+    } else if (c.rank === 1) {
+      sc = 21;
+    } else if (c.rank === seq) {
+      sc = 19;
+    } else if (c.rank === 2 && seq >= 2) {
+      sc = 16;
+    } else if (c.rank === nextSeq) {
+      sc = 14;
+    } else if (c.rank === 3 && seq <= 5) {
+      sc = 13;
+    } else if (c.rank === 12) {
+      sc = 11;
+    } else if (c.rank === 13) {
+      sc = 10;
+    } else if (c.rank <= seq) {
+      sc = c.suit === 'pentacles' ? 11 : 8;
+    } else {
+      sc = c.suit === 'pentacles' ? 6 : 2;
+    }
     if (sc < worstSc) {
       worstSc = sc;
       worstIdx = i;
