@@ -10,6 +10,7 @@ import { checkAscensionMath, findValidAscensionSubset, getHandLimit, evaluateTri
 import { sfx } from '../audio/sfx.js';
 import { SuitIcon } from './SuitIcon.jsx';
 import { TarotCard } from './TarotCard.jsx';
+import { UnifiedPendingModal } from './UnifiedPendingModal.jsx';
 
 export function PlayingScreen({
   game,
@@ -55,7 +56,7 @@ export function PlayingScreen({
   setShowGrave,
   handleHumanDraft,
   handleHumanCardClick,
-  handleHumanPouchDiscard,
+  handleHumanBagDiscard,
   handleInterruptDecision,
   toggleAscendCard,
   logViewMode,
@@ -69,7 +70,8 @@ export function PlayingScreen({
   openAscendModal,
   handleHumanAbility,
   historySavedToast,
-  handLimitMode
+  handLimitMode,
+  dispatchNetlistCommand
 }) {
   // Chronicle pagination: one page per round (0 = Setup / G=)
   const [chronicleRound, setChronicleRound] = useState('latest');
@@ -104,13 +106,13 @@ export function PlayingScreen({
       return true;
     });
   }, [logsWithRounds, activeChronicleRound, logViewMode]);
-  const ascendPool = human.mods.handAscend ? [...human.pouch, ...human.hand] : human.pouch;
+  const ascendPool = human.mods.handAscend ? [...human.bag, ...human.hand] : human.bag;
   const ascendSelectionCards = ascendPool.filter(c => ascendSelectedUids.includes(c.uid));
   const ascendCheck = checkAscensionMath(ascendSelectionCards, human.seq, human.mods);
   const canAscendNow = !human.mods.ascendLocked && !human.ascendedThisRound && findValidAscensionSubset(ascendPool, human.seq, human.mods) !== null;
 
   const phaseLabel =
-    game.phase === 'POUCH_ADD' ? 'Phase 1: Tuck 1 Card into Pouch' :
+    game.phase === 'BAG_ADD' ? 'Phase 1: Tuck 1 Card into Bag' :
     game.phase === 'DRAFT' ? (isHumanDraftTurn ? 'Phase 2: Your Turn to Draft' : 'Phase 2: Center Draft') :
     game.phase === 'TRICK' ? (isHumanTrickTurn ? 'Phase 3: Your Turn — Play a Minor Arcana' : 'Phase 3: Trick in Progress') :
     game.phase === 'TRICK_REWARD' ? (isHumanRewardTurn ? 'Phase 4: Claim Your Trick Reward!' : 'Phase 4: Winner Claiming Reward') :
@@ -119,7 +121,7 @@ export function PlayingScreen({
   return (
     <div className="min-h-screen bg-[#09080f] text-slate-100 font-sans flex flex-col">
       {/* TOP BAR */}
-      <header className="sticky top-0 z-30 bg-[#12101c]/95 backdrop-blur border-b border-amber-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <header className="relative z-20 bg-[#12101c] border-b border-amber-500/25 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
           <Sparkles className="w-5 h-5 text-amber-400 shrink-0" />
           <div>
@@ -236,7 +238,7 @@ export function PlayingScreen({
                       <Layers className="w-3.5 h-3.5 text-violet-400" /> Hand: {opp.hand.length}
                     </span>
                     <span className="flex items-center gap-1 font-medium">
-                      <Lock className="w-3.5 h-3.5 text-amber-400" /> Pouch: {opp.pouch.length}/3
+                      <Lock className="w-3.5 h-3.5 text-amber-400" /> Bag: {opp.bag.length}/3
                     </span>
                   </div>
                 </div>
@@ -309,11 +311,11 @@ export function PlayingScreen({
             </div>
 
             {/* DYNAMIC CENTER CONTENT BY PHASE */}
-            {game.phase === 'POUCH_ADD' && (
+            {game.phase === 'BAG_ADD' && (
               <div className="py-5 text-center space-y-2.5">
                 <div className="text-amber-300 font-serif text-lg font-bold">Start of Round {game.round} (No Start Draw)</div>
                 <p className="text-sm text-slate-300 max-w-xl mx-auto">
-                  Optionally click 1 card in your <span className="text-amber-300 font-semibold">Hand below</span> to tuck it face-down into your Pouch (numbers for Ascension or a Page Trap), or skip to save your Hand.
+                  Optionally click 1 card in your <span className="text-amber-300 font-semibold">Hand below</span> to tuck it face-down into your Bag (numbers for Ascension or a Page Trap), or skip to save your Hand.
                 </p>
                 <button
                   onClick={() => setGame(prev => startDraftPhase(prev))}
@@ -367,7 +369,7 @@ export function PlayingScreen({
                       {game.phase === 'TRICK'
                         ? (isHumanTrickTurn ? 'You lead the trick! Play a Minor Arcana card from your Hand.' : 'Trick starting...')
                         : game.phase === 'ASCEND'
-                        ? 'Trick resolved. Spend Pouch ingredients to Ascend, or start the next round.'
+                        ? 'Trick resolved. Spend Bag ingredients to Ascend, or start the next round.'
                         : 'Trick complete!'}
                     </div>
                   ) : (
@@ -416,7 +418,7 @@ export function PlayingScreen({
             {game.phase === 'ASCEND' && (
               <div className="rounded-xl bg-emerald-950/35 border border-emerald-500/40 p-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs text-slate-200">
-                  <span className="font-bold text-emerald-300">Ascension Window:</span> Spend Pouch cards adding up to <span className="font-bold text-amber-300">{human.seq}</span> to reach Sequence {human.seq - 1}.
+                  <span className="font-bold text-emerald-300">Ascension Window:</span> Spend Bag cards adding up to <span className="font-bold text-amber-300">{human.seq}</span> to reach Sequence {human.seq - 1}.
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -441,7 +443,7 @@ export function PlayingScreen({
             )}
           </div>
 
-          {/* HUMAN PLAYER DASHBOARD (PATHWAY + POUCH + HAND) */}
+          {/* HUMAN PLAYER DASHBOARD (PATHWAY + BAG + HAND) */}
           <div className="rounded-2xl border border-amber-500/30 bg-[#13111f] p-3.5 space-y-3">
             {/* Pathway Header & Ability Button */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-2.5 border-b border-white/10">
@@ -469,18 +471,20 @@ export function PlayingScreen({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={handleHumanAbility}
-                  disabled={human.abilityUsed || !!game.pendingInteraction}
-                  title={humanSeqData?.ability}
+                  disabled={!!game.spectatorMode || human.abilityUsed || !!game.pendingInteraction}
+                  title={game.spectatorMode ? 'Spectating AI match (controls locked)' : humanSeqData?.ability}
                   className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
-                    !human.abilityUsed
+                    !game.spectatorMode && !human.abilityUsed
                       ? 'bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 shadow-lg shadow-amber-500/20'
                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   }`}
                 >
                   <Zap className="w-3.5 h-3.5" />
-                  {human.abilityUsed
-                    ? 'Ability Used'
-                    : `${humanSeqData?.name} ${human.actingDone ? '(-1 Sanity Toll)' : '(Free — Undigested)'}`}
+                  {game.spectatorMode
+                    ? 'Spectating (Locked)'
+                    : human.abilityUsed
+                      ? 'Ability Used'
+                      : `${humanSeqData?.name} ${human.actingDone ? '(-1 Sanity Toll)' : '(Free — Undigested)'}`}
                 </button>
               </div>
             </div>
@@ -489,13 +493,13 @@ export function PlayingScreen({
               <span className="font-bold text-amber-400">Seq {human.seq} Ability (1/turn):</span> {humanSeqData?.ability}
             </div>
 
-            {/* POUCH + HAND */}
+            {/* BAG + HAND */}
             <div className="flex flex-col md:flex-row gap-4">
-              {/* Ingredient Pouch */}
+              {/* Ingredient Bag */}
               <div className="md:w-56 shrink-0 bg-slate-950/60 rounded-xl p-2.5 border border-amber-500/20 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-amber-300 flex items-center gap-1">
-                    <Lock className="w-3.5 h-3.5" /> Your Pouch ({human.pouch.length}/{human.mods.maxPouch || 3})
+                    <Lock className="w-3.5 h-3.5" /> Your Bag ({human.bag.length}/{human.mods.maxBag || 3})
                   </span>
                   {canAscendNow && game.phase === 'ASCEND' && (
                     <button
@@ -507,20 +511,20 @@ export function PlayingScreen({
                   )}
                 </div>
                 <div className="flex flex-wrap gap-1.5 min-h-[76px] items-center">
-                  {human.pouch.length === 0 ? (
+                  {human.bag.length === 0 ? (
                     <span className="text-[11px] text-slate-500 italic">Empty — tuck cards here for Ascension or Page Traps.</span>
                   ) : (
-                    human.pouch.map(c => {
-                      const canDiscardPouch = game.phase === 'POUCH_ADD';
+                    human.bag.map(c => {
+                      const canDiscardBag = !game.spectatorMode && game.phase === 'BAG_ADD';
                       return (
                         <button
                           key={c.uid}
                           type="button"
-                          disabled={!canDiscardPouch}
-                          onClick={() => handleHumanPouchDiscard(c)}
-                          title={canDiscardPouch ? `Click to discard ${cardShortName(c)} from Pouch to Grave` : cardShortName(c)}
+                          disabled={!canDiscardBag}
+                          onClick={() => handleHumanBagDiscard(c)}
+                          title={canDiscardBag ? `Click to discard ${cardShortName(c)} from Bag to Grave` : cardShortName(c)}
                           className={`px-2 py-1.5 rounded-lg bg-[#1b172b] border text-xs flex items-center gap-1.5 transition ${
-                            canDiscardPouch
+                            canDiscardBag
                               ? 'border-amber-500/40 hover:border-rose-400 hover:bg-rose-950/50 cursor-pointer'
                               : 'border-amber-500/20 cursor-default'
                           }`}
@@ -528,7 +532,7 @@ export function PlayingScreen({
                           <SuitIcon suit={c.suit} className="w-3.5 h-3.5" />
                           <span className="font-bold text-slate-100">{c.label || c.roman}</span>
                           {c.rank === 11 && <span className="text-[9px] text-rose-300 font-bold">TRAP</span>}
-                          {canDiscardPouch && <X className="w-3 h-3 text-rose-400/80 ml-0.5" />}
+                          {canDiscardBag && <X className="w-3 h-3 text-rose-400/80 ml-0.5" />}
                         </button>
                       );
                     })
@@ -540,14 +544,16 @@ export function PlayingScreen({
               <div className="flex-1 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-slate-200">
-                    Your Hand ({human.hand.length} / {getHandLimit(human.seq, handLimitMode)} Cap)
+                    {game.spectatorMode ? `${human.name} Hand` : 'Your Hand'} ({human.hand.length} / {getHandLimit(human.seq, handLimitMode)} Cap)
                     {human.hand.length <= 1 && <span className="ml-2 text-rose-400 font-bold">⚠ Low Sanity!</span>}
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-slate-400">
-                      Click any card to inspect &amp; choose an action (no forced follow-suit — play any Minor or Major Arcana!)
+                      {game.spectatorMode
+                        ? 'Spectating AI vs AI — controls disabled'
+                        : 'Click any card to inspect & choose an action (no forced follow-suit — play any Minor or Major Arcana!)'}
                     </span>
-                    {isHumanTrickTurn && !human.hand.some(c => c.type === 'minor') && (
+                    {!game.spectatorMode && isHumanTrickTurn && !human.hand.some(c => c.type === 'minor') && (
                       <button
                         onClick={() => setGame(prev => {
                           let s = { ...prev, players: prev.players.map(p => ({ ...p, hand: [...p.hand] })) };
@@ -573,10 +579,10 @@ export function PlayingScreen({
                 </div>
 
                 {/* SELECTED CARD INSPECTOR & ACTION BAR */}
-                {(() => {
+                {!game.spectatorMode && (() => {
                   const selCard = human.hand.find(c => c.uid === selectedHandUid);
                   if (!selCard) return null;
-                  const canPouch = game.phase === 'POUCH_ADD' && selCard.type === 'minor' && human.pouch.length < (human.mods.maxPouch || 3);
+                  const canBag = game.phase === 'BAG_ADD' && selCard.type === 'minor' && human.bag.length < (human.mods.maxBag || 3);
                   const canTrick = isHumanTrickTurn;
                   const canInstantChaos = selCard.type === 'major';
                   return (
@@ -586,9 +592,9 @@ export function PlayingScreen({
                         <div className="text-[11px] text-slate-300 leading-snug">{getCardDescription(selCard)}</div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {canPouch && (
-                          <button onClick={() => executeHumanCardAction(selCard, 'pouch')} className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold">
-                            Move to Pouch
+                        {canBag && (
+                          <button onClick={() => executeHumanCardAction(selCard, 'bag')} className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold">
+                            Move to Bag
                           </button>
                         )}
                         {canTrick && (
@@ -611,25 +617,28 @@ export function PlayingScreen({
 
                 <div className="flex flex-wrap gap-2">
                   {human.hand.map(card => {
-                    const isSel = selectedHandUid === card.uid;
+                    const isSel = !game.spectatorMode && selectedHandUid === card.uid;
                     return (
                       <div key={card.uid} title={getCardDescription(card)} className="flex flex-col items-center gap-1">
                         <TarotCard
                           card={card}
                           small
                           selected={isSel}
-                          highlight={isSel || isHumanTrickTurn || game.phase === 'POUCH_ADD' || card.type === 'major'}
-                          onClick={() => handleHumanCardClick(card)}
+                          disabled={!!game.spectatorMode}
+                          highlight={!game.spectatorMode && (isSel || isHumanTrickTurn || game.phase === 'BAG_ADD' || card.type === 'major')}
+                          onClick={game.spectatorMode ? undefined : () => handleHumanCardClick(card)}
                         />
-                        <button
-                          type="button"
-                          onClick={() => handleHumanCardClick(card)}
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
-                            isSel ? 'bg-amber-500 text-slate-950' : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
-                          }`}
-                        >
-                          {isSel ? 'Selected' : 'Select'}
-                        </button>
+                        {!game.spectatorMode && (
+                          <button
+                            type="button"
+                            onClick={() => handleHumanCardClick(card)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
+                              isSel ? 'bg-amber-500 text-slate-950' : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
+                            }`}
+                          >
+                            {isSel ? 'Selected' : 'Select'}
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -811,7 +820,7 @@ export function PlayingScreen({
                         if (pi.type === 'TARGET_CARD') return playTrickCard(clean, 0, pi.card, opp.id);
                         if (pi.type === 'TARGET_CHAOS') return resolveChaosEvent(clean, 0, pi.card, opp.id);
                         if (pi.type === 'TARGET_INSTANT_FACE') {
-                          let s = { ...clean, players: clean.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })), deck: [...clean.deck], grave: [...clean.grave], roundMods: { ...clean.roundMods } };
+                          let s = { ...clean, players: clean.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })), deck: [...clean.deck], grave: [...clean.grave], roundMods: { ...clean.roundMods } };
                           s.players[0].hand = s.players[0].hand.filter(c => c.uid !== pi.card.uid);
                           s.logs = addLog(s.logs, `INSTANT! You cast ${cardShortName(pi.card)}.`, 'emerald', instantCastCode(s.players[0], cardCode(pi.card)));
                           applyInstantFaceSuitAction(s, s.players[0], s.players[opp.id], pi.card);
@@ -823,9 +832,9 @@ export function PlayingScreen({
                         }
                         if (pi.type === 'TARGET_INTERRUPT_SUIT') {
                           sfx.shieldBlock();
-                          let s = { ...clean, players: clean.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })), deck: [...clean.deck], grave: [...clean.grave], roundMods: { ...clean.roundMods } };
+                          let s = { ...clean, players: clean.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })), deck: [...clean.deck], grave: [...clean.grave], roundMods: { ...clean.roundMods } };
                           s.players[0].hand = s.players[0].hand.filter(c => c.uid !== pi.blockCard.uid);
-                          if (pi.attackType === 'sword') s.players[0].mods.pouchImmune = true;
+                          if (pi.attackType === 'sword') s.players[0].mods.bagImmune = true;
                           if (pi.attackType === 'wand') s.players[0].mods.handImmune = true;
                           s.logs = addLog(s.logs, `INTERRUPT! You played ${cardShortName(pi.blockCard)} to cancel ${s.players[pi.attackerId]?.name}'s ${pi.attackType}!`, 'emerald', instantCastCode(s.players[0], cardCode(pi.blockCard), `block ${pCode(pi.attackerId)}`));
                           applyInstantFaceSuitAction(s, s.players[0], s.players[opp.id], pi.blockCard);
@@ -849,7 +858,7 @@ export function PlayingScreen({
                       <div className="font-bold text-sm text-slate-100">
                         {opp.name} ({PATHWAYS[opp.pathwayId].arcana}) {inactive && <span className="text-rose-400 text-[11px] ml-1">(Lost Turn — Inactive)</span>}
                       </div>
-                      <div className="text-xs text-slate-400">Seq {opp.seq} • Hand: {opp.hand.length} • Pouch: {opp.pouch.length}/{opp.mods?.maxPouch || 3}</div>
+                      <div className="text-xs text-slate-400">Seq {opp.seq} • Hand: {opp.hand.length} • Bag: {opp.bag.length}/{opp.mods?.maxBag || 3}</div>
                     </div>
                     {!inactive && <ChevronRight className="w-4 h-4 text-amber-400" />}
                   </button>
@@ -1248,7 +1257,7 @@ export function PlayingScreen({
               <div>
                 <div className="text-[11px] uppercase tracking-wider text-sky-300 font-bold mb-2">Bag</div>
                 <div className="flex flex-wrap gap-2">
-                  {human.pouch.map(c => {
+                  {human.bag.map(c => {
                     const sel = game.pendingInteraction.bagUid === c.uid;
                     return (
                       <TarotCard
@@ -1276,21 +1285,21 @@ export function PlayingScreen({
                     let s = {
                       ...prev,
                       pendingInteraction: null,
-                      players: prev.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })),
+                      players: prev.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })),
                       grave: [...prev.grave],
                       deck: [...prev.deck],
                       roundMods: { ...prev.roundMods }
                     };
                     const me = s.players[0];
                     const hIdx = me.hand.findIndex(c => c.uid === handUid);
-                    const bIdx = me.pouch.findIndex(c => c.uid === bagUid);
+                    const bIdx = me.bag.findIndex(c => c.uid === bagUid);
                     if (hIdx === -1 || bIdx === -1 || !me.mods.clownFigurine) {
                       return playTrickCard(s, attackerId, card, 0, true);
                     }
                     const fromH = me.hand[hIdx];
-                    const fromB = me.pouch[bIdx];
+                    const fromB = me.bag[bIdx];
                     me.hand[hIdx] = fromB;
-                    me.pouch[bIdx] = fromH;
+                    me.bag[bIdx] = fromH;
                     me.mods.clownFigurine = false;
                     sfx.shieldBlock();
                     s.logs = addLog(
@@ -1301,9 +1310,9 @@ export function PlayingScreen({
                     );
                     if (me.pathwayId === 0 && me.seq === 8) s.logs = markActed(me, s.logs, 'Survived a Sword with Paper Figurine');
                     // Temporarily immune so resumed Sword does not destroy Bag after the swap-block
-                    me.mods.pouchImmune = true;
+                    me.mods.bagImmune = true;
                     s = playTrickCard(s, attackerId, card, 0, true);
-                    if (s.players?.[0]) s.players[0].mods = { ...s.players[0].mods, pouchImmune: false };
+                    if (s.players?.[0]) s.players[0].mods = { ...s.players[0].mods, bagImmune: false };
                     return s;
                   });
                 }}
@@ -1475,7 +1484,7 @@ export function PlayingScreen({
             </div>
 
             <div className="text-xs text-slate-300 space-y-1">
-              <div>Select numbered cards from your {human.mods.handAscend ? 'Pouch or Hand' : 'Pouch'} adding up to <span className="text-amber-300 font-bold text-sm">{human.seq}</span>.</div>
+              <div>Select numbered cards from your {human.mods.handAscend ? 'Bag or Hand' : 'Bag'} adding up to <span className="text-amber-300 font-bold text-sm">{human.seq}</span>.</div>
               <div className={human.actingDone ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
                 {human.actingDone
                   ? '✓ Potion Digested: Safe Ascension (+1 Bonus Draw)!'
@@ -1535,6 +1544,15 @@ export function PlayingScreen({
             </div>
           </div>
         </div>
+      )}
+
+      {/* 5B. UNIFIED ENGINE NETLIST PENDING MODAL */}
+      {game.pendingInteraction?.type === 'UNIFIED_PENDING' && dispatchNetlistCommand && (
+        <UnifiedPendingModal
+          state={game}
+          pending={game.pendingInteraction.pending}
+          onCommand={(cmd) => setGame(prev => dispatchNetlistCommand(prev, cmd))}
+        />
       )}
 
       {/* 6. COMPREHENSIVE 5-TAB RULEBOOK & GLOSSARY MODAL */}

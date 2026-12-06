@@ -57,28 +57,28 @@ const replacements = [
   ],
   // Death
   [
-    `    } else if (id === 13) { // Death: destroy 1 from every Pouch
+    `    } else if (id === 13) { // Death: destroy 1 from every Bag
       for (const p of s.players) {
-        if (p.pouch.length > 0 && !p.mods.pouchImmune) {
-          const idx = Math.floor(Math.random() * p.pouch.length);
-          const rem = p.pouch.splice(idx, 1)[0];
+        if (p.bag.length > 0 && !p.mods.bagImmune) {
+          const idx = Math.floor(Math.random() * p.bag.length);
+          const rem = p.bag.splice(idx, 1)[0];
           s.grave.unshift(rem);
-          p.pouchLostThisRound = true;
+          p.bagLostThisRound = true;
         }
       }
-      s.logs = addLog(s.logs, \`Death destroyed 1 face-down card from every unprotected Pouch!\`, 'danger', 'all -/P', { appendEffect: true });`,
-    `    } else if (id === 13) { // Death: destroy 1 from every Pouch
+      s.logs = addLog(s.logs, \`Death destroyed 1 face-down card from every unprotected Bag!\`, 'danger', 'all -/P', { appendEffect: true });`,
+    `    } else if (id === 13) { // Death: destroy 1 from every Bag
       const deathParts = [];
       for (const p of s.players) {
-        if (p.pouch.length > 0 && !p.mods.pouchImmune) {
-          const idx = Math.floor(Math.random() * p.pouch.length);
-          const rem = p.pouch.splice(idx, 1)[0];
+        if (p.bag.length > 0 && !p.mods.bagImmune) {
+          const idx = Math.floor(Math.random() * p.bag.length);
+          const rem = p.bag.splice(idx, 1)[0];
           s.grave.unshift(rem);
-          p.pouchLostThisRound = true;
+          p.bagLostThisRound = true;
           deathParts.push(\`\${pCode(p.id)}: -/\${cardCode(rem)}\`);
         }
       }
-      s.logs = addLog(s.logs, \`Death destroyed 1 face-down card from every unprotected Pouch!\`, 'danger', deathParts.join(', ') || 'all -/P', { appendEffect: true });`
+      s.logs = addLog(s.logs, \`Death destroyed 1 face-down card from every unprotected Bag!\`, 'danger', deathParts.join(', ') || 'all -/P', { appendEffect: true });`
   ],
   // Devil AI discards + log
   [
@@ -87,9 +87,9 @@ const replacements = [
             s.grave.unshift(o.hand.splice(dIdx, 1)[0]);
             o.lostCardThisRound = true;
           }
-        } else if (o.pouch.length > 0 && !o.mods.pouchImmune) {
-          s.grave.unshift(o.pouch.pop());
-          o.pouchLostThisRound = true;
+        } else if (o.bag.length > 0 && !o.mods.bagImmune) {
+          s.grave.unshift(o.bag.pop());
+          o.bagLostThisRound = true;
         }
       }
       s.logs = addLog(s.logs, \`The Devil forced every opponent to sacrifice a card!\`, 'danger');`,
@@ -100,10 +100,10 @@ const replacements = [
             o.lostCardThisRound = true;
             devilParts.push(\`\${pCode(o.id)}: -\${cardCode(dc)}\`);
           }
-        } else if (o.pouch.length > 0 && !o.mods.pouchImmune) {
-          const rem = o.pouch.pop();
+        } else if (o.bag.length > 0 && !o.mods.bagImmune) {
+          const rem = o.bag.pop();
           s.grave.unshift(rem);
-          o.pouchLostThisRound = true;
+          o.bagLostThisRound = true;
           devilParts.push(\`\${pCode(o.id)}: -/\${cardCode(rem)}\`);
         }
       }
@@ -114,9 +114,9 @@ const replacements = [
 // Insert devilParts declaration
 if (!app.includes('const devilParts = [];')) {
   app = app.replace(
-    `    } else if (id === 15) { // Devil: every opp discards 1 or loses 1 Pouch
+    `    } else if (id === 15) { // Devil: every opp discards 1 or loses 1 Bag
       for (const o of others) {`,
-    `    } else if (id === 15) { // Devil: every opp discards 1 or loses 1 Pouch
+    `    } else if (id === 15) { // Devil: every opp discards 1 or loses 1 Bag
       const devilParts = [];
       for (const o of others) {`
   );
@@ -126,68 +126,68 @@ if (!app.includes('const devilParts = [];')) {
 replacements.push([
   `      const mixed = shuffle(pool);
       s.players.forEach((p, idx) => {
-        if (counts[idx] > 0) p.pouch = mixed.splice(0, counts[idx]);
+        if (counts[idx] > 0) p.bag = mixed.splice(0, counts[idx]);
       });
-      s.logs = addLog(s.logs, \`The Moon scrambled every unprotected Pouch across the table!\`, 'chaos', '/~', { appendEffect: true });`,
+      s.logs = addLog(s.logs, \`The Moon scrambled every unprotected Bag across the table!\`, 'chaos', '/~', { appendEffect: true });`,
   `      const mixed = shuffle(pool);
       const moonParts = [];
       s.players.forEach((p, idx) => {
         if (counts[idx] > 0) {
-          p.pouch = mixed.splice(0, counts[idx]);
-          moonParts.push(\`\${pCode(p.id)}: /~(\${p.pouch.map(cardCode).join(',')})\`);
+          p.bag = mixed.splice(0, counts[idx]);
+          moonParts.push(\`\${pCode(p.id)}: /~(\${p.bag.map(cardCode).join(',')})\`);
         }
       });
-      s.logs = addLog(s.logs, \`The Moon scrambled every unprotected Pouch across the table!\`, 'chaos', moonParts.join(', ') || '/~', { appendEffect: true });`
+      s.logs = addLog(s.logs, \`The Moon scrambled every unprotected Bag across the table!\`, 'chaos', moonParts.join(', ') || '/~', { appendEffect: true });`
 ]);
 
 // Sun
 replacements.push([
   `      actor.hand.push(...r.drawn);
-      if (actor.pouch.length < 3 && actor.hand.length > 0) {
-        actor.pouch.push(actor.hand.pop());
+      if (actor.bag.length < 3 && actor.hand.length > 0) {
+        actor.bag.push(actor.hand.pop());
       }
-      s.logs = addLog(s.logs, \`The Sun blessed \${actor.name} with +1 Draw and an extra Pouch tuck!\`, 'chaos', \`\${r.drawn.map(c => '+' + cardCode(c)).join(',')}, +/P\`, { appendEffect: true });
-    } else if (id === 20) { // Judgement: every opp returns 1 Pouch card to Hand
+      s.logs = addLog(s.logs, \`The Sun blessed \${actor.name} with +1 Draw and an extra Bag tuck!\`, 'chaos', \`\${r.drawn.map(c => '+' + cardCode(c)).join(',')}, +/P\`, { appendEffect: true });
+    } else if (id === 20) { // Judgement: every opp returns 1 Bag card to Hand
       for (const o of others) {
-        if (o.pouch.length > 0 && !o.mods.pouchImmune) o.hand.push(o.pouch.pop());
+        if (o.bag.length > 0 && !o.mods.bagImmune) o.hand.push(o.bag.pop());
       }
-      s.logs = addLog(s.logs, \`Judgement returned 1 Pouch card to every opponent's Hand!\`, 'chaos', 'opps -/P>+H', { appendEffect: true });`,
+      s.logs = addLog(s.logs, \`Judgement returned 1 Bag card to every opponent's Hand!\`, 'chaos', 'opps -/P>+H', { appendEffect: true });`,
   `      actor.hand.push(...r.drawn);
       const sunParts = r.drawn.map(c => '+' + cardCode(c));
-      if (actor.pouch.length < 3 && actor.hand.length > 0) {
+      if (actor.bag.length < 3 && actor.hand.length > 0) {
         const tucked = actor.hand.pop();
-        actor.pouch.push(tucked);
+        actor.bag.push(tucked);
         sunParts.push('+/' + cardCode(tucked));
       }
-      s.logs = addLog(s.logs, \`The Sun blessed \${actor.name} with +1 Draw and an extra Pouch tuck!\`, 'chaos', sunParts.join(', '), { appendEffect: true });
-    } else if (id === 20) { // Judgement: every opp returns 1 Pouch card to Hand
+      s.logs = addLog(s.logs, \`The Sun blessed \${actor.name} with +1 Draw and an extra Bag tuck!\`, 'chaos', sunParts.join(', '), { appendEffect: true });
+    } else if (id === 20) { // Judgement: every opp returns 1 Bag card to Hand
       const judgeParts = [];
       for (const o of others) {
-        if (o.pouch.length > 0 && !o.mods.pouchImmune) {
-          const rem = o.pouch.pop();
+        if (o.bag.length > 0 && !o.mods.bagImmune) {
+          const rem = o.bag.pop();
           o.hand.push(rem);
           judgeParts.push(\`\${pCode(o.id)}: -/\${cardCode(rem)}>+\${cardCode(rem)}\`);
         }
       }
-      s.logs = addLog(s.logs, \`Judgement returned 1 Pouch card to every opponent's Hand!\`, 'chaos', judgeParts.join(', ') || 'opps -/P>+H', { appendEffect: true });`
+      s.logs = addLog(s.logs, \`Judgement returned 1 Bag card to every opponent's Hand!\`, 'chaos', judgeParts.join(', ') || 'opps -/P>+H', { appendEffect: true });`
 ]);
 
 // Star always logs draw + optional reveal
 replacements.push([
-  `    } else if (id === 17) { // Star: inspect opp Pouch + draw 1
+  `    } else if (id === 17) { // Star: inspect opp Bag + draw 1
       const r = drawCardsFromDeck(s, 1);
       s.deck = r.deck; s.grave = r.grave;
       actor.hand.push(...r.drawn);
-      if (actor.isHuman && target && target.pouch.length > 0) {
-        s.logs = addLog(s.logs, \`The Star revealed \${target.name}'s Pouch: \${target.pouch.map(cardShortName).join(', ')}\`, 'gold', \`\${pCode(target.id)}: /V(\${target.pouch.map(cardCode).join(',')})\`, { appendEffect: true });
+      if (actor.isHuman && target && target.bag.length > 0) {
+        s.logs = addLog(s.logs, \`The Star revealed \${target.name}'s Bag: \${target.bag.map(cardShortName).join(', ')}\`, 'gold', \`\${pCode(target.id)}: /V(\${target.bag.map(cardCode).join(',')})\`, { appendEffect: true });
       }`,
-  `    } else if (id === 17) { // Star: inspect opp Pouch + draw 1
+  `    } else if (id === 17) { // Star: inspect opp Bag + draw 1
       const r = drawCardsFromDeck(s, 1);
       s.deck = r.deck; s.grave = r.grave;
       actor.hand.push(...r.drawn);
       const starParts = r.drawn.map(c => '+' + cardCode(c));
-      if (target && target.pouch.length > 0) starParts.push(\`\${pCode(target.id)}: /V(\${target.pouch.map(cardCode).join(',')})\`);
-      s.logs = addLog(s.logs, \`The Star drew \${r.drawn.map(cardShortName).join(', ') || 'nothing'}\${target && target.pouch.length ? ' and revealed ' + target.name + \"'s Pouch\" : ''}.\`, 'gold', starParts.join(', '), { appendEffect: true });`
+      if (target && target.bag.length > 0) starParts.push(\`\${pCode(target.id)}: /V(\${target.bag.map(cardCode).join(',')})\`);
+      s.logs = addLog(s.logs, \`The Star drew \${r.drawn.map(cardShortName).join(', ') || 'nothing'}\${target && target.bag.length ? ' and revealed ' + target.name + \"'s Bag\" : ''}.\`, 'gold', starParts.join(', '), { appendEffect: true });`
 ]);
 
 let ok = 0;

@@ -17,7 +17,7 @@ function revive(state) {
   state.roundMods = state.roundMods || {};
   for (const p of state.players) {
     p.hand = p.hand || [];
-    p.pouch = p.pouch || [];
+    p.bag = p.bag || [];
     p.mods = p.mods || {};
     p.faceCounts = p.faceCounts || { K: 0, Q: 0, N: 0, P: 0 };
     if (p.skippedThisRound == null) p.skippedThisRound = false;

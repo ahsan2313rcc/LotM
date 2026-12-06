@@ -57,29 +57,29 @@ export function foggedObsSmall(state, seat) {
   const phase = String(state.phase || 'TRICK');
   const v = new Float32Array(180);
   v[0] = (me.hand?.length || 0) / 10;
-  v[1] = (me.pouch?.length || 0) / 5;
+  v[1] = (me.bag?.length || 0) / 5;
   v[2] = (me.seq ?? 9) / 9;
   v[3] = me.actingDone ? 1 : 0;
   v[4] = me.abilityUsed ? 1 : 0;
   v[5] = (me.pathwayId ?? 0) / 21;
   v[6] = (opp?.seq ?? 9) / 9;
   v[7] = (opp?.hand?.length || 0) / 10;
-  v[8] = (opp?.pouch?.length || 0) / 5;
+  v[8] = (opp?.bag?.length || 0) / 5;
   v[9] = (opp?.pathwayId ?? 0) / 21;
   v[10] = (state.round || 1) / Math.max(1, state.maxRounds || 50);
   v[11] = (state.deck?.length || 0) / 78;
   v[12] = (state.grave?.length || 0) / 78;
-  for (const [i, p] of ['POUCH', 'DRAFT', 'TRICK', 'REWARD', 'ASCEND'].entries()) {
+  for (const [i, p] of ['BAG', 'DRAFT', 'TRICK', 'REWARD', 'ASCEND'].entries()) {
     if (phase.includes(p)) v[13 + i] = 1;
   }
   for (const c of me.hand || []) {
     if (c.type === 'minor' && c.rank) v[18 + Math.min(13, c.rank - 1)] += 0.15;
     else if (c.type === 'major') v[32] += 0.2;
   }
-  for (const c of me.pouch || []) {
+  for (const c of me.bag || []) {
     if (c.type === 'minor' && c.rank && c.rank <= 10) v[33 + c.rank - 1] += 0.2;
   }
-  v[44] = findValidAscensionSubset(me.pouch || [], me.seq, me.mods || {}) ? 1 : 0;
+  v[44] = findValidAscensionSubset(me.bag || [], me.seq, me.mods || {}) ? 1 : 0;
   v[45] = state.toMove === seat ? 1 : 0;
   if (state.trumpCard) v[46] = cardId(state.trumpCard) / 77;
   v[47] = (state.centerDraft?.length || 0) / 5;
@@ -90,7 +90,7 @@ export function foggedObsSmall(state, seat) {
       if (si >= 0) v[49 + si] += 0.2;
     }
   }
-  for (const c of [...(me.hand || []), ...(me.pouch || [])]) {
+  for (const c of [...(me.hand || []), ...(me.bag || [])]) {
     const idx = 60 + (cardId(c) % 100);
     if (idx < 180) v[idx] = 1;
   }
@@ -104,22 +104,22 @@ export function foggedObsMedium(state, seat) {
   const phase = String(state.phase || 'TRICK');
   const v = new Float32Array(650);
   v.set(multiHot(me.hand), 0);
-  v.set(multiHot(me.pouch), 78);
+  v.set(multiHot(me.bag), 78);
   v[156] = (me.seq ?? 9) / 9;
   v[157] = me.actingDone ? 1 : 0;
   v[158] = (me.pathwayId ?? 0) / 21;
   v[159] = (opp?.seq ?? 9) / 9;
   v[160] = (opp?.hand?.length || 0) / 10;
-  v[161] = (opp?.pouch?.length || 0) / 5;
+  v[161] = (opp?.bag?.length || 0) / 5;
   v[162] = (opp?.pathwayId ?? 0) / 21;
   v[163] = (state.round || 1) / Math.max(1, state.maxRounds || 50);
   v[164] = (state.deck?.length || 0) / 78;
   v[165] = (state.grave?.length || 0) / 78;
-  for (const [i, p] of ['POUCH', 'DRAFT', 'TRICK', 'REWARD', 'ASCEND'].entries()) {
+  for (const [i, p] of ['BAG', 'DRAFT', 'TRICK', 'REWARD', 'ASCEND'].entries()) {
     if (phase.includes(p)) v[166 + i] = 1;
   }
   v[171] = state.toMove === seat ? 1 : 0;
-  v[172] = findValidAscensionSubset(me.pouch || [], me.seq, me.mods || {}) ? 1 : 0;
+  v[172] = findValidAscensionSubset(me.bag || [], me.seq, me.mods || {}) ? 1 : 0;
   if (state.trumpCard) {
     const tid = cardId(state.trumpCard);
     if (tid >= 0) v[173 + tid] = 1;
@@ -127,7 +127,7 @@ export function foggedObsMedium(state, seat) {
   v.set(multiHot(state.centerDraft), 251);
   v.set(multiHot((state.grave || []).slice(0, 40)), 329);
   v[485] = (me.hand?.length || 0) / 10;
-  v[486] = (me.pouch?.length || 0) / 5;
+  v[486] = (me.bag?.length || 0) / 5;
   v[487] = me.abilityUsed ? 1 : 0;
   return v;
 }
@@ -138,7 +138,7 @@ export function foggedObs(state, seat, tier = 'small') {
 
 /**
  * Build legal candidates for a decision context used by headless card/meta picks.
- * context: 'draft' | 'trick' | 'pouch' | 'ascend' | 'meta_yesno'
+ * context: 'draft' | 'trick' | 'bag' | 'ascend' | 'meta_yesno'
  */
 export function legalCandidates(state, seat, context, payload = {}, actDim = 32) {
   const me = state.players[seat];
@@ -147,8 +147,8 @@ export function legalCandidates(state, seat, context, payload = {}, actDim = 32)
     for (const c of payload.candidates || state.centerDraft || []) {
       out.push({ action: { type: 'draft', card: c }, vec: encodeAction(AT.DRAFT, c, -1, 0, actDim) });
     }
-  } else if (context === 'trick' || context === 'pouch') {
-    const kind = context === 'pouch' ? AT.TUCK : AT.PLAY;
+  } else if (context === 'trick' || context === 'bag') {
+    const kind = context === 'bag' ? AT.TUCK : AT.PLAY;
     for (const c of payload.candidates || me.hand || []) {
       out.push({ action: { type: context, card: c }, vec: encodeAction(kind, c, 0, 0, actDim) });
     }

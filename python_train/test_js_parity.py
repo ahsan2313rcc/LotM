@@ -67,7 +67,7 @@ def test_no_stub_on_missing_python_tags():
     # balancer_equalize / world_tree / harvest_draw are in engineCore; force world_tree
     hand_before = len(p.hand)
     env._resolve_ability(p, "world_tree", None)
-    assert p.mods.get("pouchImmune") is True
+    assert p.mods.get("bagImmune") is True
     assert p.mods.get("mathLeeway") == 2
     # world_tree does not draw; stub would draw 1
     assert len(p.hand) == hand_before

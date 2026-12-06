@@ -3,7 +3,7 @@ import { syncBeliefFromState, createBelief } from './belief.js';
 
 /** Scalar layout after 78 zone ids (each zone id as float 0..1). */
 export const SCALAR = {
-  PHASE_POUCH: 0,
+  PHASE_BAG: 0,
   PHASE_DRAFT: 1,
   PHASE_TRICK: 2,
   PHASE_REWARD: 3,
@@ -14,14 +14,14 @@ export const SCALAR = {
   SELF_ABIL_USED: 8,
   SELF_MBREAK: 9,
   SELF_HAND_N: 10,
-  SELF_POUCH_N: 11,
+  SELF_BAG_N: 11,
   OPP_PATH: 12,
   OPP_SEQ: 13,
   OPP_DIGEST: 14,
   OPP_ABIL_USED: 15,
   OPP_MBREAK: 16,
   OPP_HAND_N: 17,
-  OPP_POUCH_N: 18,
+  OPP_BAG_N: 18,
   DECK_N: 19,
   GRAVE_N: 20,
   ROUND: 21,
@@ -55,7 +55,7 @@ const PENDING_CODE = {
 function phaseFlags(phase) {
   const p = String(phase || '').toUpperCase();
   return {
-    pouch: p.includes('POUCH') ? 1 : 0,
+    bag: p.includes('BAG') ? 1 : 0,
     draft: p.includes('DRAFT') ? 1 : 0,
     trick: p === 'TRICK' || p.includes('TRICK') && !p.includes('REWARD') ? 1 : 0,
     reward: p.includes('REWARD') ? 1 : 0,
@@ -88,7 +88,7 @@ export function extractAscentObs(state, viewerSeat, belief = null) {
   const base = CARD_COUNT;
   const s = (idx, v) => { vec[base + idx] = v; };
 
-  s(SCALAR.PHASE_POUCH, ph.pouch);
+  s(SCALAR.PHASE_BAG, ph.bag);
   s(SCALAR.PHASE_DRAFT, ph.draft);
   s(SCALAR.PHASE_TRICK, ph.trick);
   s(SCALAR.PHASE_REWARD, ph.reward);
@@ -102,7 +102,7 @@ export function extractAscentObs(state, viewerSeat, belief = null) {
     s(SCALAR.SELF_ABIL_USED, me.abilityUsed ? 1 : 0);
     s(SCALAR.SELF_MBREAK, (me.skipNextTurn || me.skippedThisRound) ? 1 : 0);
     s(SCALAR.SELF_HAND_N, Math.min(1, (me.hand?.length || 0) / 10));
-    s(SCALAR.SELF_POUCH_N, Math.min(1, (me.pouch?.length || 0) / 3));
+    s(SCALAR.SELF_BAG_N, Math.min(1, (me.bag?.length || 0) / 3));
   }
   if (opp) {
     s(SCALAR.OPP_PATH, (opp.pathwayId || 0) / 21);
@@ -112,7 +112,7 @@ export function extractAscentObs(state, viewerSeat, belief = null) {
     s(SCALAR.OPP_ABIL_USED, opp.abilityUsed ? 1 : 0);
     s(SCALAR.OPP_MBREAK, (opp.skipNextTurn || opp.skippedThisRound) ? 1 : 0);
     s(SCALAR.OPP_HAND_N, Math.min(1, (opp.hand?.length || 0) / 10));
-    s(SCALAR.OPP_POUCH_N, Math.min(1, (opp.pouch?.length || 0) / 3));
+    s(SCALAR.OPP_BAG_N, Math.min(1, (opp.bag?.length || 0) / 3));
   }
 
   s(SCALAR.DECK_N, Math.min(1, (state.deck?.length || 0) / 78));

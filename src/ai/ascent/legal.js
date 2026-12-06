@@ -58,19 +58,19 @@ export function getLegalActions(state, seat) {
     return [{ mode: MODE.PASS }];
   }
 
-  if (phase.includes('POUCH')) {
-    const maxP = p.mods?.maxPouch || 3;
-    if ((p.pouch?.length || 0) < maxP) {
+  if (phase.includes('BAG')) {
+    const maxP = p.mods?.maxBag || 3;
+    if ((p.bag?.length || 0) < maxP) {
       for (const c of p.hand || []) {
         if (c.type === 'minor') {
           actions.push({ mode: MODE.TUCK, cardId: cardUniqueId(c), cardUid: c.uid });
         }
       }
     }
-    for (const c of p.pouch || []) {
-      actions.push({ mode: MODE.POUCH_DISCARD, cardId: cardUniqueId(c), cardUid: c.uid });
+    for (const c of p.bag || []) {
+      actions.push({ mode: MODE.BAG_DISCARD, cardId: cardUniqueId(c), cardUid: c.uid });
     }
-    actions.push({ mode: MODE.DONE_POUCH });
+    actions.push({ mode: MODE.DONE_BAG });
     pushChaosAndAbility(actions, p, opps, addTargeted, false);
     return dedupe(actions);
   }
@@ -94,7 +94,7 @@ export function getLegalActions(state, seat) {
   }
 
   if (phase.includes('ASCEND')) {
-    if (!p.ascendedThisRound && findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {})) {
+    if (!p.ascendedThisRound && findValidAscensionSubset(p.bag || [], p.seq, p.mods || {})) {
       actions.push({ mode: MODE.ASCEND });
     }
     actions.push({ mode: MODE.SKIP_ASCEND });

@@ -38,9 +38,9 @@
   "handleAbilityClick",
   "handleInterruptChoice",
   "handleDiscardChoice",
-  "handlePouchTuck",
-  "handlePouchDiscard",
-  "handlePassPouchPhase",
+  "handleBagTuck",
+  "handleBagDiscard",
+  "handlePassBagPhase",
   "canFollowSuit",
   "findValidAscensionSubset",
   "renderRulebookModal"

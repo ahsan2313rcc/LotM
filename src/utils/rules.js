@@ -8,7 +8,7 @@ function checkAscensionMath(cards, targetSeq, mods = {}) {
   for (const c of cards) {
     if (c.type !== 'minor') return { valid: false, sum: 0 };
     if (c.rank === 10 || (c.rank === 1 && mods.astronomerWild)) {
-      wildAces++; // 10 acts as a Wildcard (any numeric value 1..9) in Pouch Ascension!
+      wildAces++; // 10 acts as a Wildcard (any numeric value 1..9) in Bag Ascension!
     } else if (c.rank >= 1 && c.rank <= 9) {
       nums.push(c.rank);
     } else {
@@ -18,7 +18,8 @@ function checkAscensionMath(cards, targetSeq, mods = {}) {
 
   if (mods.darkSubBonus && cards.length >= 1) return { valid: true, reason: 'Dark Substitution Wildcard' };
   const bonus = 0;
-  const leeway = mods.mathLeeway || 0;
+  const perCardLeeway = mods.planterPerCardLeeway ? cards.length * mods.planterPerCardLeeway : 0;
+  const leeway = (mods.mathLeeway || 0) + perCardLeeway;
   const allowSub = !!mods.savantSubtract;
 
   // Standard sum
@@ -40,7 +41,7 @@ function checkAscensionMath(cards, targetSeq, mods = {}) {
   return { valid: false, sum: baseSum };
 }
 
-// Find any valid subset of pouch cards for AI ascension
+// Find any valid subset of bag cards for AI ascension
 function findValidAscensionSubset(cards, targetSeq, mods = {}) {
   const n = cards.length;
   for (let mask = 1; mask < (1 << n); mask++) {
@@ -53,17 +54,20 @@ function findValidAscensionSubset(cards, targetSeq, mods = {}) {
   return null;
 }
 
-// Evaluate who wins the trick given played entries: [{ playerId, card, effValue, effSuit, isTenOverride, isAce, faceCanWin }]
-function evaluateTrickWinner(plays, trumpCard, roundMods) {
+// Evaluate who wins the trick given played entries:
+// [{ playerId, card, effValue, effSuit, isTenOverride, countsAsTrump, countsAsLead, faceCanWin, faceWinValue, astronomerTenAsAce, winsTies }]
+function evaluateTrickWinner(plays, trumpCard, roundMods = {}) {
   if (!plays || plays.length === 0) return null;
   const leadPlay = plays[0];
   const leadSuit = leadPlay.effSuit;
 
-  // Determine effective Trump Suit (Major Arcana can be Trump Suit too; 10s override unless abolished or Chariot active)
+  // Determine effective Trump Suit (Major Arcana can be Trump Suit too; 10s override unless abolished/locked)
   let trumpSuit = trumpCard ? (trumpCard.type === 'major' ? 'major' : trumpCard.suit) : null;
   let tenOverrideSuit = null;
-  if (!roundMods.abolishTrump && !roundMods.noTrumpChariot && !roundMods.spatialLock) {
+  if (!roundMods.abolishTrump && !roundMods.noTrumpChariot && !roundMods.spatialLock && !roundMods.noTenOverride) {
     for (const p of plays) {
+      const blockedByPaladin = roundMods.paladinLockOwner != null && p.playerId !== roundMods.paladinLockOwner;
+      if (blockedByPaladin) continue;
       if (p.card.rank === 10 || p.isTenOverride) {
         tenOverrideSuit = p.effSuit;
       }
@@ -78,18 +82,35 @@ function evaluateTrickWinner(plays, trumpCard, roundMods) {
 
   const scorePlay = (p) => {
     const isTrump = trumpSuit && (p.effSuit === trumpSuit || p.countsAsTrump);
-    const isLead = p.effSuit === leadSuit;
+    const isLead = p.effSuit === leadSuit || !!p.countsAsLead;
     const tier = isTrump ? 2 : (isLead ? 1 : 0);
+    const isFace = p.card.type === 'minor' && p.card.rank >= 11 && p.card.rank <= 14;
+    const blockedFaceByPaladin = isFace && roundMods.paladinLockOwner != null && p.playerId !== roundMods.paladinLockOwner;
 
-    // Effective numeric rank (Face Cards K>Q>N>P score 0.14>0.13>0.12>0.11 when !faceCanWin so any 1..10 beats them, while K>Q>N>P breaks Face-only ties!)
-    let val = (p.card.type === 'minor' && p.card.rank >= 11 && p.card.rank <= 14 && !p.faceCanWin)
-      ? (p.card.rank / 100)
-      : p.effValue;
-    // Ace beats 10 of same suit!
-    if (p.card.rank === 1) {
-      const hasTenSameSuit = eligible.some(o => (o.card.rank === 10 || o.isTenOverride) && o.effSuit === p.effSuit);
-      if (hasTenSameSuit) val = 12; // Beats 10 and Iron-Blooded Knight 11!
+    // Effective numeric rank
+    // Face cards default to 0.14(K)>0.13(Q)>0.12(N)>0.11(P) so any 1..10 beats them, unless faceCanWin/faceWinValue applies
+    let val;
+    if (blockedFaceByPaladin) {
+      val = 0;
+    } else if (isFace && p.faceWinValue) {
+      val = p.faceWinValue;
+    } else if (isFace && p.faceCanWin) {
+      val = p.effValue || 11;
+    } else if (isFace) {
+      val = p.card.rank / 100;
+    } else {
+      val = p.effValue;
     }
+
+    // Ace beats 10 of same suit! Astronomer 10s also count as Aces vs another 10 of same suit!
+    if (p.card.rank === 1 && !p.aceCancelled) {
+      const hasTenSameSuit = eligible.some(o => o !== p && !o.tenCancelled && (o.card.rank === 10 || o.isTenOverride) && o.effSuit === p.effSuit);
+      if (hasTenSameSuit) val = 12; // Beats 10 and Iron-Blooded Knight 11!
+    } else if (p.card.rank === 10 && p.astronomerTenAsAce && !p.tenCancelled) {
+      const hasOtherTenSameSuit = eligible.some(o => o !== p && !o.tenCancelled && (o.card.rank === 10 || o.isTenOverride) && o.effSuit === p.effSuit);
+      if (hasOtherTenSameSuit) val = 12;
+    }
+
     if (roundMods.invertTrick && tier > 0) {
       if (p.card.type === 'major') val = 21 - val; // Lower Major Arcana wins!
       else if (p.card.rank >= 1 && p.card.rank <= 9) val = 11 - val; // Lower wins!

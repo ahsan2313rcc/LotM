@@ -37,13 +37,13 @@ export function syncBeliefFromState(belief, state, viewerSeat) {
     const isSelf = p.id === viewerSeat;
     if (isSelf) {
       markList(p.hand, ZONE.SELF_HAND);
-      markList(p.pouch, ZONE.SELF_POUCH);
+      markList(p.bag, ZONE.SELF_BAG);
     } else {
       // Fog: identities unknown unless already marked elsewhere this sync.
       // Counts-only — leave as DECK/UNKNOWN. Publicly known cards are set by
-      // center/trick/grave/trump and by explicit knownHand/knownPouch maps.
+      // center/trick/grave/trump and by explicit knownHand/knownBag maps.
       for (const c of p.knownHand || []) setZone(belief, c, ZONE.OPP_HAND);
-      for (const c of p.knownPouch || []) setZone(belief, c, ZONE.OPP_POUCH);
+      for (const c of p.knownBag || []) setZone(belief, c, ZONE.OPP_BAG);
     }
   }
 
@@ -59,7 +59,7 @@ export function syncBeliefFromState(belief, state, viewerSeat) {
   const me = state.players?.[viewerSeat];
   if (me) {
     markList(me.hand, ZONE.SELF_HAND);
-    markList(me.pouch, ZONE.SELF_POUCH);
+    markList(me.bag, ZONE.SELF_BAG);
   }
 
   // Peek buffer

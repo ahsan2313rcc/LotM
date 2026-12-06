@@ -53,7 +53,7 @@ export function SetupScreen({
               Lord of the Mysteries
             </h1>
             <p className="text-sm md:text-base text-slate-400 max-w-2xl mx-auto">
-              Ascend from <span className="text-amber-300 font-semibold">Sequence 9 to Sequence 0</span>. Outsmart rivals in trick-taking clashes, guard your 3-card Ingredient Pouch, digest your Acting Method, and survive 22 Major Arcana Chaos Events.
+              Ascend from <span className="text-amber-300 font-semibold">Sequence 9 to Sequence 0</span>. Outsmart rivals in trick-taking clashes, guard your 3-card Ingredient Bag, digest your Acting Method, and survive 22 Major Arcana Chaos Events.
             </p>
           </div>
 

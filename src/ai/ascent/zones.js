@@ -2,9 +2,9 @@
 export const ZONE = {
   UNKNOWN: 0,
   SELF_HAND: 1,
-  SELF_POUCH: 2,
+  SELF_BAG: 2,
   OPP_HAND: 3,
-  OPP_POUCH: 4,
+  OPP_BAG: 4,
   CENTER: 5,
   TRUMP: 6,
   TRICK: 7,
@@ -19,8 +19,8 @@ export const CARD_COUNT = 78;
 export const MODE = {
   PASS: 0,
   TUCK: 1,
-  POUCH_DISCARD: 2,
-  DONE_POUCH: 3,
+  BAG_DISCARD: 2,
+  DONE_BAG: 3,
   DRAFT: 4,
   PLAY_TRICK: 5,
   CAST_ABILITY: 6,

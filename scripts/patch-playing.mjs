@@ -60,10 +60,10 @@ export function PlayingScreen({
   saveGameToHistory,
   getCardDescription,
   renderRulebookModal,
-  // draft / pouch / ability helpers used by table
+  // draft / bag / ability helpers used by table
   onDraftCard,
-  onPouchDiscard,
-  onAdvanceFromPouch,
+  onBagDiscard,
+  onAdvanceFromBag,
   onAbilityActivate,
   onSkipAbilityTarget,
   onConfirmAscendSelection

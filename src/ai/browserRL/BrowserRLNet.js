@@ -347,18 +347,18 @@ export class BrowserRLNet {
     const scale = this.tier === 'small' ? 0.045 : 0.085; // map ~±40 heuristic → useful score
     let b = 0;
     if (kind === 'ascend') {
-      b += findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {}) ? 2.2 : -1.5;
+      b += findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 2.2 : -1.5;
       return b;
     }
     if (kind === 'draft' && card) b += scoreDraftCard(card, p, state, depth) * scale;
-    else if ((kind === 'tuck' || kind === 'pouch') && card) b += scoreTuckCard(card, p, depth) * scale;
+    else if ((kind === 'tuck' || kind === 'bag') && card) b += scoreTuckCard(card, p, depth) * scale;
     else if ((kind === 'play' || kind === 'trick' || kind === 'discard') && card) {
       b += scoreTrickCard(card, p, state, depth) * scale;
     } else if (kind === 'ability') {
       b += p.actingDone ? 0.15 : 0.55;
     } else if (kind === 'chaos' && card?.type === 'major') {
       const cid = card.majorId ?? 0;
-      const selfHarm = (cid === 13 && (p.pouch?.length || 0) >= 2) || (cid === 12 && (p.hand?.length || 0) <= 3);
+      const selfHarm = (cid === 13 && (p.bag?.length || 0) >= 2) || (cid === 12 && (p.hand?.length || 0) <= 3);
       b += selfHarm ? -1.2 : 0.45;
     } else if (kind === 'gamble') {
       b -= 0.35;
@@ -501,7 +501,7 @@ export class BrowserRLNet {
     } else if (kind === 'chaos') {
       const maj = (p?.hand || []).find(c => c.type === 'major');
       const cid = maj?.majorId;
-      const selfHarm = cid != null && ((cid === 13 && (p.pouch?.length || 0) >= 2) || (cid === 12 && (p.hand?.length || 0) <= 3) || (cid === 18 && !!findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {})));
+      const selfHarm = cid != null && ((cid === 13 && (p.bag?.length || 0) >= 2) || (cid === 12 && (p.hand?.length || 0) <= 3) || (cid === 18 && !!findValidAscensionSubset(p.bag || [], p.seq, p.mods || {})));
       teacherYes = !selfHarm && ((p?.hand?.length || 0) >= 3 || [9, 17, 19, 21].includes(cid));
     } else if (kind === 'tuck') {
       teacherYes = true;
@@ -534,14 +534,14 @@ export class BrowserRLNet {
     if (!candidates?.length) return null;
     const kind =
       phaseTag === 'draft' ? 'draft'
-        : phaseTag === 'pouch' ? 'tuck'
+        : phaseTag === 'bag' ? 'tuck'
           : phaseTag === 'discard' ? 'discard'
             : 'play';
     const p = state.players?.[seat];
     const d6Pick = () => {
       if (!p) return candidates[0];
       if (kind === 'draft') return pickBestByScore(candidates, c => scoreDraftCard(c, p, state, 6));
-      if (kind === 'tuck' || kind === 'pouch') return pickBestByScore(candidates, c => scoreTuckCard(c, p, 6));
+      if (kind === 'tuck' || kind === 'bag') return pickBestByScore(candidates, c => scoreTuckCard(c, p, 6));
       return pickBestByScore(candidates, c => scoreTrickCard(c, p, state, 6));
     };
     const teacher = d6Pick();

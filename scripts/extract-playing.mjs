@@ -31,7 +31,7 @@ const props = [
   'addLog', 'applyInstantFaceSuitAction', 'markActed', 'beginRoundDraw', 'startDraftPhase',
   'startTrickPhase', 'advanceToNextRound', 'resolveTrickReward', 'handleHumanDraftPick',
   'handleHumanTrickPlay', 'handleInstantMajor', 'handleAbilityClick', 'handleInterruptChoice',
-  'handleDiscardChoice', 'handlePouchTuck', 'handlePouchDiscard', 'handlePassPouchPhase',
+  'handleDiscardChoice', 'handleBagTuck', 'handleBagDiscard', 'handlePassBagPhase',
   'canFollowSuit', 'findValidAscensionSubset', 'renderRulebookModal'
 ];
 

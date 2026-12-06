@@ -4,7 +4,8 @@ import {
 } from 'lucide-react';
 import { PATHWAYS } from '../data/constants.js';
 import { cardCode } from '../utils/cards.js';
-import { parseNetlistToFrames, SAMPLE_REPLAY_NETLIST } from '../utils/netlist.js';
+import { SAMPLE_REPLAY_NETLIST } from '../utils/netlist.js';
+import { parseAnyNetlistToReplayFrames } from '../engine/replay.js';
 import { TarotCard } from './TarotCard.jsx';
 
 export function ReplayScreen({
@@ -139,7 +140,7 @@ export function ReplayScreen({
                 onClick={() => openReplayWithNetlist(replayInput, 'Custom Imported Netlist')}
                 className="w-full py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
               >
-                Parse & Load Netlist ({parseNetlistToFrames(replayInput).length} Steps)
+                Parse & Load Netlist ({parseAnyNetlistToReplayFrames(replayInput).length} Steps)
               </button>
             </div>
           </div>
@@ -220,9 +221,9 @@ export function ReplayScreen({
                           </div>
                         </div>
                         <div>
-                          <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Tracked Pouch ({pl.pouch.length})</div>
+                          <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1">Tracked Bag ({pl.bag.length})</div>
                           <div className="flex flex-wrap gap-1">
-                            {pl.pouch.length === 0 ? <span className="text-[10px] text-slate-600">Empty</span> : pl.pouch.map(c => (
+                            {pl.bag.length === 0 ? <span className="text-[10px] text-slate-600">Empty</span> : pl.bag.map(c => (
                               <span key={c.uid} className="px-1.5 py-0.5 rounded bg-violet-950/70 border border-violet-400/40 font-mono text-[10px] font-bold text-violet-200">{cardCode(c)}</span>
                             ))}
                           </div>

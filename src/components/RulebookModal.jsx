@@ -73,11 +73,11 @@ export function RulebookModal({
                   <div className="p-3 rounded-xl bg-slate-900/80 border border-white/10 space-y-1.5">
                     <div className="font-bold text-amber-300 uppercase text-[11px]">3-Phase Round Loop + Instants</div>
                     <ol className="list-decimal list-inside space-y-1">
-                      <li><strong>Phase 1 — Pouch & Draft (Before Trick, No Start Draw):</strong> The <em>only</em> phase to tuck cards into your 3-card Pouch or discard unwanted Pouch cards to the Grave (skipped players draw 2 recovery cards instead). Sequence Abilities, Chaos Events, Knights, and Queens are <strong>Instants</strong> playable at any time!</li>
+                      <li><strong>Phase 1 — Bag & Draft (Before Trick, No Start Draw):</strong> The <em>only</em> phase to tuck cards into your 3-card Bag or discard unwanted Bag cards to the Grave (skipped players draw 2 recovery cards instead). Sequence Abilities, Chaos Events, Knights, and Queens are <strong>Instants</strong> playable at any time!</li>
                       <li><strong>Center Reveal & Draft:</strong> Reveal N+1 cards. Lowest rank (highest Seq number) drafts first; last card left is the <strong>Trump Card</strong>.</li>
                       <li><strong>Trick Play:</strong> Highest rank (last drafter) leads. Play <strong>any</strong> Minor or Major Arcana into the trick (no forced follow-suit!). If the Trump Card is a Major Arcana, Major Arcana is Trump and the highest Arcana value (0–21) wins. Targeting cards only target <em>active</em> opponents.</li>
                       <li><strong>Trick Winner Reward:</strong> Take the Trump Card OR attempt the <strong>Seer's Gamble</strong>.</li>
-                      <li><strong>Ascension & Hand Cap:</strong> Spend Pouch cards summing to your current Seq. Trim Hand to your Sequence cap (excess to Grave). Ending at 0 cards triggers a <strong>Mental Break</strong>.</li>
+                      <li><strong>Ascension & Hand Cap:</strong> Spend Bag cards summing to your current Seq. Trim Hand to your Sequence cap (excess to Grave). Ending at 0 cards triggers a <strong>Mental Break</strong>.</li>
                     </ol>
                   </div>
 
@@ -105,7 +105,7 @@ export function RulebookModal({
                       </div>
                       <div className="text-slate-200">{SUIT_META[st].desc}</div>
                       <div className="text-[11px] text-slate-400">
-                        {st === 'swords' && 'Destroys 1 random face-down Pouch card of target opponent (triggers Page Traps; blocked by Knight).'}
+                        {st === 'swords' && 'Destroys 1 random face-down Bag card of target opponent (triggers Page Traps; blocked by Knight).'}
                         {st === 'wands' && 'Forces target opponent to discard 1 Hand card (blocked by Queen; 0 cards triggers Mental Break).'}
                         {st === 'pentacles' && 'Draws 1 card immediately from the top of the Deck.'}
                         {st === 'cups' && 'Retrieves the top card of the Grave directly into your Hand.'}
@@ -117,11 +117,11 @@ export function RulebookModal({
                 <div className="p-3 rounded-xl bg-slate-900/80 border border-white/10 space-y-2">
                   <div className="font-bold text-amber-300 uppercase text-[11px]">Special Ranks & Face Cards (In All 4 Suits)</div>
                   <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-amber-300">Ace (Rank 1):</strong> Counts as 1 for Pouch Math, and <strong>beats a 10 of the same Suit</strong> in trick resolution!</div>
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-amber-300">Numbers 2–9:</strong> Standard trick strength (higher wins unless inverted) and primary Pouch Ascension math ingredients.</div>
+                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-amber-300">Ace (Rank 1):</strong> Counts as 1 for Bag Math, and <strong>beats a 10 of the same Suit</strong> in trick resolution!</div>
+                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-amber-300">Numbers 2–9:</strong> Standard trick strength (higher wins unless inverted) and primary Bag Ascension math ingredients.</div>
                     <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-amber-300">10 (Trump Override):</strong> Playing a 10 overrides the Trump Suit to its own Suit for that trick.</div>
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-rose-300">Page (Trap):</strong> Tuck face-down in your Pouch. If hit by an opponent's Sword, steals 1 card from the attacker and goes to Grave.</div>
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-emerald-300">Knight (Instant Interrupt):</strong> Play out of turn to cancel an incoming Sword targeting your Pouch.</div>
+                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-rose-300">Page (Trap):</strong> Tuck face-down in your Bag. If hit by an opponent's Sword, steals 1 card from the attacker and goes to Grave.</div>
+                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-emerald-300">Knight (Instant Interrupt):</strong> Play out of turn to cancel an incoming Sword targeting your Bag.</div>
                     <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-sky-300">Queen (Instant Interrupt):</strong> Play out of turn to cancel an incoming Wand forced discard.</div>
                     <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5"><strong className="text-violet-300">Instant Major / Seq Ability:</strong> On an incoming Sword/Wand you may also interrupt with a Major Arcana Chaos Event or your Sequence Ability (once per turn).</div>
                     <div className="p-2.5 rounded-lg bg-slate-950/70 border border-white/5 sm:col-span-2 lg:col-span-3"><strong className="text-amber-300">King (Hand Raid):</strong> Played into the trick; cannot win tricks (unless Iron-Blooded Knight / Knowledge Moor). Reveals target opponent's entire Hand and steals 1 card matching the King's Suit.</div>

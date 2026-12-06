@@ -8,18 +8,18 @@ import { findValidAscensionSubset, evaluateTrickWinner } from '../../utils/rules
 export function scoreDraftCard(c, p, state, depth = 6) {
   if (!c) return -999;
   let sc = c.type === 'major' ? 9 : (c.rank <= 10 ? c.rank : 6);
-  const pouch = p.pouch || [];
+  const bag = p.bag || [];
   const hand = p.hand || [];
   const grave = state.grave || [];
   const players = state.players || [];
   if (c.type === 'minor' && (c.rank <= p.seq || c.rank === 10)) {
-    if (depth >= 2 && findValidAscensionSubset([...pouch, c], p.seq, p.mods || {})) sc += 30;
+    if (depth >= 2 && findValidAscensionSubset([...bag, c], p.seq, p.mods || {})) sc += 30;
     if (depth >= 3 && (c.rank === p.seq || c.rank === 10)) sc += 24;
-    if (depth >= 4 && pouch.some(pc => pc.rank && pc.rank + c.rank === p.seq)) sc += 22;
+    if (depth >= 4 && bag.some(pc => pc.rank && pc.rank + c.rank === p.seq)) sc += 22;
     if (depth >= 5 && p.seq > 1 && c.rank <= p.seq - 1) sc += 8;
   }
   if (depth >= 3 && (c.suit === 'pentacles' || c.suit === 'cups') && hand.length <= 3) sc += 10;
-  if (depth >= 5 && c.suit === 'swords' && players.some(o => o.id !== p.id && o.seq <= p.seq && (o.pouch?.length || 0) >= 2)) sc += 7;
+  if (depth >= 5 && c.suit === 'swords' && players.some(o => o.id !== p.id && o.seq <= p.seq && (o.bag?.length || 0) >= 2)) sc += 7;
   if (depth >= 6 && c.type === 'minor') {
     if (c.rank === 10) sc += 32;
     else if (c.rank === 1 && !hand.some(h => h.rank === 1)) sc += 26;
@@ -60,7 +60,7 @@ export function scoreTrickCard(c, p, state, depth = 6) {
   }
   if (depth >= 3 && c.suit === 'pentacles' && (p.hand?.length || 0) <= 3) sc += 9;
   if (depth >= 3 && c.suit === 'cups' && grave.length > 0 && (p.hand?.length || 0) <= 3) sc += 8;
-  if (depth >= 4 && (c.rank <= p.seq || c.rank === 10) && findValidAscensionSubset([...(p.pouch || []), c], p.seq, p.mods || {})) sc -= 25;
+  if (depth >= 4 && (c.rank <= p.seq || c.rank === 10) && findValidAscensionSubset([...(p.bag || []), c], p.seq, p.mods || {})) sc -= 25;
   if (depth >= 5 && (c.rank === p.seq || c.rank === 10)) sc -= 18;
   if (depth >= 5 && (c.rank === 12 || c.rank === 13) && (p.hand?.length || 0) >= 3) sc -= 6;
   if (depth >= 6) {
@@ -80,7 +80,7 @@ export function scoreTuckCard(c, p, depth = 6) {
   if (c.rank === 10 || c.rank === 1) sc += 40;
   if (c.rank === p.seq) sc += 35;
   if (c.rank <= p.seq) sc += 10 + (10 - c.rank);
-  if (findValidAscensionSubset([...(p.pouch || []), c], p.seq, p.mods || {})) sc += 50;
+  if (findValidAscensionSubset([...(p.bag || []), c], p.seq, p.mods || {})) sc += 50;
   if (depth >= 6 && c.rank >= 11) sc -= 20;
   return sc;
 }

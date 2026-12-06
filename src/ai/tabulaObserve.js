@@ -24,7 +24,7 @@ export function extractObservation(state, pId, handLimitMode = '10-7', phaseTag 
   if (!p) return vec;
 
   // [0..3] phase
-  vec[0] = phaseTag === 'pouch' ? 1 : 0;
+  vec[0] = phaseTag === 'bag' ? 1 : 0;
   vec[1] = phaseTag === 'draft' ? 1 : 0;
   vec[2] = phaseTag === 'trick' ? 1 : 0;
   vec[3] = phaseTag === 'ascend' ? 1 : 0;
@@ -36,7 +36,7 @@ export function extractObservation(state, pId, handLimitMode = '10-7', phaseTag 
   vec[7] = p.abilityUsed ? 1 : 0;
   vec[8] = Math.min(1, (p.abilityCastsThisSeq || 0) / 3);
   vec[9] = Math.min(1, (p.hand?.length || 0) / 10);
-  vec[10] = Math.min(1, (p.pouch?.length || 0) / 3);
+  vec[10] = Math.min(1, (p.bag?.length || 0) / 3);
 
   // [11..14] table sizes / progress
   const cap = getHandLimit(p.seq, handLimitMode);
@@ -53,9 +53,9 @@ export function extractObservation(state, pId, handLimitMode = '10-7', phaseTag 
     const c = p.hand?.[i];
     vec[16 + i] = c ? cardId(c) / 77 : -0.05;
   }
-  // [26..28] pouch slots
+  // [26..28] bag slots
   for (let i = 0; i < 3; i++) {
-    const c = p.pouch?.[i];
+    const c = p.bag?.[i];
     vec[26 + i] = c ? cardId(c) / 77 : -0.05;
   }
   // [29..32] draft / market
@@ -85,7 +85,7 @@ export function extractObservation(state, pId, handLimitMode = '10-7', phaseTag 
       vec[base] = (o.pathwayId || 0) / 21;
       vec[base + 1] = (o.seq ?? 9) / 9;
       vec[base + 2] = Math.min(1, (o.hand?.length || 0) / 10);
-      vec[base + 3] = Math.min(1, (o.pouch?.length || 0) / 3);
+      vec[base + 3] = Math.min(1, (o.bag?.length || 0) / 3);
       vec[base + 4] = (o.skippedThisRound || o.inactive) ? 1 : 0;
     } else {
       vec[base] = vec[base + 1] = vec[base + 2] = vec[base + 3] = vec[base + 4] = -0.05;

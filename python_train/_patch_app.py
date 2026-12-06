@@ -80,8 +80,8 @@ old = """  // Tiers: easy | medium | tabula | ascent (self-play, fastest-to-0)
   const isAscentBrain = (brain) => brain === 'nn_ascent';
   const selectCardLiveAscent = (net, state, pId, candidates, phaseTag = 'trick') => {
     if (!net || !candidates?.length) return candidates?.[0] || null;
-    const phase = phaseTag === 'pouch' ? 'POUCH_ADD' : phaseTag === 'draft' ? 'DRAFT' : 'TRICK';
-    const mode = phaseTag === 'draft' ? ASCENT_MODE.DRAFT : phaseTag === 'pouch' ? ASCENT_MODE.TUCK : ASCENT_MODE.PLAY_TRICK;
+    const phase = phaseTag === 'bag' ? 'BAG_ADD' : phaseTag === 'draft' ? 'DRAFT' : 'TRICK';
+    const mode = phaseTag === 'draft' ? ASCENT_MODE.DRAFT : phaseTag === 'bag' ? ASCENT_MODE.TUCK : ASCENT_MODE.PLAY_TRICK;
     const st = { ...state, phase, toMove: pId, handLimitMode };
     const legal = candidates.map(c => ({ mode, cardId: ascentCardId(c), cardUid: c.uid }));
     const { bestIdx } = ascentChoose(net, st, pId, legal, 0, ascentLookaheadDepth);
@@ -118,7 +118,7 @@ new = """  // Tiers: small | medium — Python PPO exports (compact_ascent_v1)
   const selectCardLivePolicy = (net, state, pId, candidates, phaseTag = 'trick') => {
     if (!net || !isPolicyNet(net) || !candidates?.length) return candidates?.[0] || null;
     const tier = net.tier === 'medium' ? 'medium' : 'small';
-    const ctx = phaseTag === 'draft' ? 'draft' : phaseTag === 'pouch' ? 'pouch' : 'trick';
+    const ctx = phaseTag === 'draft' ? 'draft' : phaseTag === 'bag' ? 'bag' : 'trick';
     const pick = policyPick(net, state, pId, ctx, { candidates }, tier);
     if (pick?.card) {
       const match = candidates.find(c => c === pick.card || c?.uid === pick.card?.uid);

@@ -1,10 +1,12 @@
 import { PATHWAYS, SUITS, getCardSuit, TARGETED_ABILITY_TAGS } from '../data/constants.js';
 import { shuffle, mulberry32, buildMinorDeck, buildMajorCard, cardCode, cardShortName, isNumberCard, isFaceCard } from '../utils/cards.js';
 import { checkAscensionMath, findValidAscensionSubset, evaluateTrickWinner, getHandLimit } from '../utils/rules.js';
-import { extractBoardFeatures } from './features.js';
+import { extractBoardFeatures, NN_HIGH_VAL_ABILITY_TAGS } from './features.js';
 import { isPolicyNet } from './PolicyNet.js';
 import { policyPick, AT as PPO_AT } from './ppoBridge.js';
 import { isBrowserRLNet } from './browserRL/BrowserRLNet.js';
+import { resolveSuitAction } from '../engine/suits.js';
+import { face_king } from '../engine/faces.js';
 import {
   pickDiscardCardIdx,
   discardSmart,
@@ -43,7 +45,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
     faceCounts: { K: 0, Q: 0, N: 0, P: 0 },
     suitCounts: { swords: 0, pentacles: 0, cups: 0, wands: 0 },
     hand: deck.splice(0, 7),
-    pouch: [],
+    bag: [],
     mods: {},
     brain: seatConfigs && seatConfigs[idx]
       ? seatConfigs[idx].type
@@ -71,7 +73,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
     undigestedAscends: 0,
     mentalBreaks: 0,
     avgHandSum: 0,
-    avgPouchSum: 0,
+    avgBagSum: 0,
     avgGraveSum: 0,
     avgDeckSum: 0,
     samples: 0,
@@ -159,7 +161,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
     }
     if (!isPolicyNet(net)) return null;
     const tier = policyTier(net);
-    const ctx = phaseTag === 'draft' ? 'draft' : phaseTag === 'pouch' ? 'pouch' : 'trick';
+    const ctx = phaseTag === 'draft' ? 'draft' : phaseTag === 'bag' ? 'bag' : 'trick';
     const pick = policyPick(net, mockState, p.id, ctx, { candidates }, tier);
     if (pick?.card) {
       const match = candidates.find(c => c === pick.card || c?.uid === pick.card?.uid);
@@ -189,7 +191,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       p.abilityUsed = false;
       p.ascendedThisRound = false;
       p.skippedThisRound = false;
-      p.pouchLostThisRound = false;
+      p.bagLostThisRound = false;
       p.targetedThisRound = false;
       p.lostCardThisRound = false;
       p.mods = {};
@@ -198,7 +200,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       if (deficit > p.minSeqLeadGap) p.minSeqLeadGap = deficit;
     }
 
-    // 1. Start of turn: NO initial draw! Skipped players draw 2 & skip everything; others optionally tuck 1 to Pouch
+    // 1. Start of turn: NO initial draw! Skipped players draw 2 & skip everything; others optionally tuck 1 to Bag
     const skippedThisRound = new Set();
     for (const p of players) {
       if (p.skipNextTurn) {
@@ -211,15 +213,15 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
         addStepReward(p, -0.22);
         continue;
       }
-      // Helper: tuck as many cards as desired into Pouch (up to maxPouch=3) before OR after trick!
+      // Helper: tuck as many cards as desired into Bag (up to maxBag=3) before OR after trick!
       const performMultiTuck = (pl, keepMinHand) => {
-        const maxP = pl.mods.maxPouch || 3;
+        const maxP = pl.mods.maxBag || 3;
         const mockSt = { players, deck, grave, trumpCard: null, trickPlays: [], round };
-        // Depth 6 Master / NN Exact Multi-Card Subset Solver: if Hand+Pouch has an exact Ascension subset fitting in Pouch, tuck all needed cards immediately!
+        // Depth 6 Master / NN Exact Multi-Card Subset Solver: if Hand+Bag has an exact Ascension subset fitting in Bag, tuck all needed cards immediately!
         if (pl.depth >= 6 || isNNBrain(pl)) {
-          if (!findValidAscensionSubset(pl.pouch, pl.seq, pl.mods)) {
+          if (!findValidAscensionSubset(pl.bag, pl.seq, pl.mods)) {
             const handNums = pl.hand.filter(c => c.type === 'minor' && ((c.rank >= 1 && c.rank <= pl.seq) || c.rank === 10));
-            const combined = [...pl.pouch, ...handNums];
+            const combined = [...pl.bag, ...handNums];
             // Search subsets of size 1..maxP that sum to pl.seq
             let bestSub = null;
             const limit = Math.min(combined.length, 10);
@@ -235,16 +237,16 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
               }
             }
             if (bestSub) {
-              const keepPouchUids = new Set(bestSub.sub.map(c => c.uid));
-              while (pl.pouch.length + bestSub.fromHand.length > maxP) {
-                const remIdx = pl.pouch.findIndex(c => !keepPouchUids.has(c.uid));
+              const keepBagUids = new Set(bestSub.sub.map(c => c.uid));
+              while (pl.bag.length + bestSub.fromHand.length > maxP) {
+                const remIdx = pl.bag.findIndex(c => !keepBagUids.has(c.uid));
                 if (remIdx === -1) break;
-                grave.unshift(pl.pouch.splice(remIdx, 1)[0]);
+                grave.unshift(pl.bag.splice(remIdx, 1)[0]);
               }
               for (const hc of bestSub.fromHand) {
-                if (pl.pouch.length < maxP) {
+                if (pl.bag.length < maxP) {
                   pl.hand = pl.hand.filter(c => c.uid !== hc.uid);
-                  pl.pouch.push(hc);
+                  pl.bag.push(hc);
                 }
               }
               return;
@@ -252,42 +254,42 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           }
         }
 
-        // Otherwise allow tucking up to (maxP - pouch.length) cards while keeping >= keepMinHand cards in Hand
+        // Otherwise allow tucking up to (maxP - bag.length) cards while keeping >= keepMinHand cards in Hand
         let guard = 0;
         while (pl.hand.length > keepMinHand && guard < 3) {
           guard++;
-          const wantTuck = isNNBrain(pl) ? queryBrain(pl, mockSt, 7, 'pouch') : true;
+          const wantTuck = isNNBrain(pl) ? queryBrain(pl, mockSt, 7, 'bag') : true;
           if (!wantTuck) break;
           const numCards = pl.hand.filter(c => c.type === 'minor' && ((c.rank >= 1 && c.rank <= pl.seq) || c.rank === 10));
-          let chosenTuck = numCards.find(c => findValidAscensionSubset([...pl.pouch, c], pl.seq, pl.mods));
+          let chosenTuck = numCards.find(c => findValidAscensionSubset([...pl.bag, c], pl.seq, pl.mods));
           if (!chosenTuck && pl.depth >= 2) {
             chosenTuck = numCards.find(c => c.rank === pl.seq) ||
-              numCards.find(c => pl.pouch.some(pc => pc.rank && pc.rank + c.rank === pl.seq)) ||
+              numCards.find(c => pl.bag.some(pc => pc.rank && pc.rank + c.rank === pl.seq)) ||
               numCards.find(c => numCards.some(other => other.uid !== c.uid && other.rank + c.rank === pl.seq));
           }
           if (isNNBrain(pl)) {
-            const validTucks = pl.hand.filter(c => c.type === 'minor' && (c.rank <= pl.seq || c.rank === 10 || (pl.pouch.length < 2 && c.rank === 11)));
-            if (validTucks.length > 0) chosenTuck = selectCardWithBrain(pl, mockSt, validTucks, 'pouch');
+            const validTucks = pl.hand.filter(c => c.type === 'minor' && (c.rank <= pl.seq || c.rank === 10 || (pl.bag.length < 2 && c.rank === 11)));
+            if (validTucks.length > 0) chosenTuck = selectCardWithBrain(pl, mockSt, validTucks, 'bag');
           }
-          const allowUnclog = isNNBrain(pl) ? (queryBrain(pl, mockSt, 8, 'pouch') ?? true) : (pl.depth >= 4);
-          if (pl.pouch.length >= maxP) {
-            if (allowUnclog && !findValidAscensionSubset(pl.pouch, pl.seq, pl.mods) && chosenTuck) {
-              const deadIdx = pl.pouch.findIndex(c => !c.rank || c.rank > pl.seq || c.rank >= 11);
-              grave.unshift(pl.pouch.splice(deadIdx !== -1 ? deadIdx : 0, 1)[0]);
+          const allowUnclog = isNNBrain(pl) ? (queryBrain(pl, mockSt, 8, 'bag') ?? true) : (pl.depth >= 4);
+          if (pl.bag.length >= maxP) {
+            if (allowUnclog && !findValidAscensionSubset(pl.bag, pl.seq, pl.mods) && chosenTuck) {
+              const deadIdx = pl.bag.findIndex(c => !c.rank || c.rank > pl.seq || c.rank >= 11);
+              grave.unshift(pl.bag.splice(deadIdx !== -1 ? deadIdx : 0, 1)[0]);
               pl.hand = pl.hand.filter(c => c.uid !== chosenTuck.uid);
-              pl.pouch.push(chosenTuck);
+              pl.bag.push(chosenTuck);
             }
             break;
           }
           if (!chosenTuck) {
             const nonTenNums = pl.depth >= 6 ? numCards.filter(c => c.rank !== 10) : numCards;
             chosenTuck = nonTenNums.sort((a, b) => b.rank - a.rank)[0] ||
-              (pl.pouch.length < 2 ? pl.hand.find(c => c.type === 'minor' && c.rank === 11) : null);
+              (pl.bag.length < 2 ? pl.hand.find(c => c.type === 'minor' && c.rank === 11) : null);
           }
           if (!chosenTuck) break;
           pl.hand = pl.hand.filter(c => c.uid !== chosenTuck.uid);
-          pl.pouch.push(chosenTuck);
-          if (findValidAscensionSubset(pl.pouch, pl.seq, pl.mods)) break;
+          pl.bag.push(chosenTuck);
+          if (findValidAscensionSubset(pl.bag, pl.seq, pl.mods)) break;
         }
       };
       // Before-Trick Multi-Tuck (keep at least 1 card for Trick Play)
@@ -314,7 +316,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           pickIdx = Math.max(0, centerDraft.findIndex(c => c.uid === hardPick.uid));
         } else {
         const preferAsc = queryBrain(p, mockState, 6);
-        const ascIdx = preferAsc ? centerDraft.findIndex(c => c.type === 'minor' && c.rank <= p.seq && findValidAscensionSubset([...p.pouch, c], p.seq, p.mods)) : -1;
+        const ascIdx = preferAsc ? centerDraft.findIndex(c => c.type === 'minor' && c.rank <= p.seq && findValidAscensionSubset([...p.bag, c], p.seq, p.mods)) : -1;
         if (ascIdx !== -1) {
           pickIdx = ascIdx;
         } else {
@@ -335,16 +337,16 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           const c = centerDraft[i];
           let sc = c.type === 'major' ? 9 : (c.rank <= 10 ? c.rank : 6);
           if (c.type === 'minor' && (c.rank <= p.seq || c.rank === 10)) {
-            if (p.depth >= 2 && findValidAscensionSubset([...p.pouch, c], p.seq, p.mods)) sc += 30;
+            if (p.depth >= 2 && findValidAscensionSubset([...p.bag, c], p.seq, p.mods)) sc += 30;
             if (p.depth >= 3 && (c.rank === p.seq || c.rank === 10)) sc += 24;
-            if (p.depth >= 4 && p.pouch.some(pc => pc.rank && pc.rank + c.rank === p.seq)) sc += 22;
+            if (p.depth >= 4 && p.bag.some(pc => pc.rank && pc.rank + c.rank === p.seq)) sc += 22;
             if (p.depth >= 5 && p.seq > 1 && c.rank <= p.seq - 1) sc += 8; // Next-Seq lookahead!
           }
           if (p.depth >= 3 && (c.suit === 'pentacles' || c.suit === 'cups') && p.hand.length <= 3) sc += 10;
-          if (p.depth >= 5 && c.suit === 'swords' && players.some(o => o.id !== p.id && o.seq <= p.seq && o.pouch.length >= 2)) sc += 7;
+          if (p.depth >= 5 && c.suit === 'swords' && players.some(o => o.id !== p.id && o.seq <= p.seq && o.bag.length >= 2)) sc += 7;
           if (p.depth >= 6 && c.type === 'minor') {
             // Depth 6 Grandmaster: Hoard scarce endgame keys (Aces, 2s, 3s) from Round 1!
-            if (c.rank === 10) sc += 32; // Wildcard 10 (any 1..9 in Pouch!)
+            if (c.rank === 10) sc += 32; // Wildcard 10 (any 1..9 in Bag!)
             else if (c.rank === 1 && !p.hand.some(h => h.rank === 1)) sc += 26;
             else if (c.rank === 2 && p.seq >= 2 && !p.hand.some(h => h.rank === 2)) sc += 18;
             else if (c.rank === 3 && p.seq >= 3 && !p.hand.some(h => h.rank === 3)) sc += 12;
@@ -379,7 +381,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       const majorCard = p.hand.find(c => c.type === 'major');
       if (majorCard) {
         const cidCheck = majorCard.majorId;
-        const selfHarmChaos = (cidCheck === 13 && p.pouch.length >= 2) || (cidCheck === 12 && p.hand.length <= 3) || (cidCheck === 18 && !!findValidAscensionSubset(p.pouch, p.seq, p.mods));
+        const selfHarmChaos = (cidCheck === 13 && p.bag.length >= 2) || (cidCheck === 12 && p.hand.length <= 3) || (cidCheck === 18 && !!findValidAscensionSubset(p.bag, p.seq, p.mods));
         const useChaos = isNNBrain(p)
           ? queryBrain(p, mockState, 3)
           : (p.depth >= 3 ? (!selfHarmChaos && (p.hand.length >= 3 || [9, 17, 19, 21].includes(cidCheck))) : (p.hand.length >= 4 && rng() < 0.35));
@@ -399,17 +401,10 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       const recastCost = p.actingDone ? 1 : 0;
       if (!p.abilityUsed && p.hand.length >= (recastCost > 0 ? 3 : 1)) {
         const curTag = PATHWAYS[p.pathwayId]?.seqs[p.seq]?.tag || '';
-        const highValRecastTags = new Set([
-          'draw_2', 'omniscient_eye', 'author_coincidence', 'life_giver', 'white_angel', 'reboot_trick',
-          'steal_trump_hand', 'steal_pouch_safe', 'crimson_moon', 'reaper_strike', 'devil_desire',
-          'filthy_monarch', 'hijack_trump', 'steal_time', 'undying_revive', 'pale_emperor',
-          'soul_harvest', 'grave_best_to_hand', 'witch_burn', 'tsunami_aoe', 'plague_aoe', 'catastrophe_aoe',
-          'student_deduce', 'mysticism_cycle', 'telepathist_reveal', 'copy_ability', 'grafting', 'prisoner_restraint'
-        ]);
         const wantCast = isNNBrain(p)
           ? (recastCost === 0 ? true : queryBrain(p, mockState, 2, 'trick'))
           : (recastCost === 0 ? true : (p.depth >= 2 && (
-              (highValRecastTags.has(curTag) && p.hand.length >= 3) ||
+              (NN_HIGH_VAL_ABILITY_TAGS.has(curTag) && p.hand.length >= 3) ||
               (!p.actingDone && p.hand.length >= 5)
             )));
         if (wantCast) {
@@ -417,9 +412,9 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           p.abilityUsed = true;
           p.abilityCastsThisSeq++;
           p.abilitiesUsed++;
-          // Execute REAL Sequence Ability (all 198 abilities with Knight/Queen/Page-Trap checks!)
+          // Execute REAL Sequence Ability via Unified Engine (all 198 unique abilities!)
           const trumpRef = { card: trumpCard };
-          applyHeadlessAbility(p, players, target, deck, grave, trumpRef, roundMods, drawN, null, 0, rng);
+          applyHeadlessAbility(p, players, target, deck, grave, trumpRef, roundMods, drawN, null, 0, rng, trickPlays);
           trumpCard = trumpRef.card;
         }
       }
@@ -449,14 +444,14 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           if (roundMods.invertTrick && c.rank <= 9) sc = 11 - sc;
           if (p.depth >= 3 && tSuit && getCardSuit(c) === tSuit && c.rank <= 10) sc += 6;
           if (p.depth >= 4 && curWinPlay) {
-            const simPlay = { playerId: p.id, card: c, effValue: c.rank <= 10 ? c.rank : 0, effSuit: c.suit, isTenOverride: c.rank === 10, countsAsTrump: !!p.mods.countsAsTrump || (!!p.mods.cupsAreTrump && c.suit === 'cups'), faceCanWin: !!p.mods.faceCanWin, winsTies: !!p.mods.winsTies };
+            const simPlay = { playerId: p.id, card: c, effValue: c.rank <= 10 ? c.rank : 0, effSuit: c.suit, isTenOverride: c.rank === 10, countsAsTrump: !!p.mods.countsAsTrump || (!!p.mods.cupsAreTrump && c.suit === 'cups'), countsAsLead: !!p.mods.countsAsLead, faceCanWin: !!p.mods.faceCanWin, winsTies: !!p.mods.winsTies };
             const wouldWin = evaluateTrickWinner([...trickPlays, simPlay], trumpCard, roundMods)?.playerId === p.id;
             if (wouldWin) sc += 9;
             else if (c.rank <= 9) sc -= c.rank * 0.7; // Dump low card if we can't win!
           }
           if (p.depth >= 3 && c.suit === 'pentacles' && p.hand.length <= 3) sc += 9;
           if (p.depth >= 3 && c.suit === 'cups' && grave.length > 0 && p.hand.length <= 3) sc += 8;
-          if (p.depth >= 4 && (c.rank <= p.seq || c.rank === 10) && findValidAscensionSubset([...p.pouch, c], p.seq, p.mods)) sc -= 25; // Preserve Ascension key!
+          if (p.depth >= 4 && (c.rank <= p.seq || c.rank === 10) && findValidAscensionSubset([...p.bag, c], p.seq, p.mods)) sc -= 25; // Preserve Ascension key!
           if (p.depth >= 5 && (c.rank === p.seq || c.rank === 10)) sc -= 18;
           if (p.depth >= 5 && (c.rank === 12 || c.rank === 13) && p.hand.length >= 3) sc -= 6; // Save Knights/Queens for interrupts
           if (p.depth >= 6) {
@@ -478,11 +473,6 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
         stats.totalChaos++;
         p.chaosUsed++;
         stats.chaosTriggered[chosen.majorId] = (stats.chaosTriggered[chosen.majorId] || 0) + 1;
-        if (p.pathwayId === 2 && (p.seq === 4 || p.seq === 1)) p.actingDone = true;
-        if (p.pathwayId === 12 && p.seq === 1) p.actingDone = true;
-        const recCntM = p.mods.skipRecycle ? 0 : chosen.majorId;
-        const recM = grave.splice(0, Math.min(recCntM, grave.length));
-        deck.push(chosen, ...recM);
         trickPlays.push({
           playerId: p.id,
           card: chosen,
@@ -494,6 +484,8 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           winsTies: !!p.mods.winsTies,
           absorbed: true
         });
+        // Execute real Chaos Event via Unified Engine (fixes trick-played Major skipping chaos!)
+        trumpCard = applyHeadlessChaos(p, chosen, target, players, deck, grave, trumpCard, roundMods, drawN, rng);
         continue;
       }
       stats.suitCounts[chosen.suit]++;
@@ -502,12 +494,25 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       else if (chosen.rank === 13) p.faceCounts.Q++;
       else if (chosen.rank === 12) p.faceCounts.N++;
       else if (chosen.rank === 11) p.faceCounts.P++;
-      let effVal = chosen.rank <= 10 ? chosen.rank : (p.mods.faceCanWin ? 11 : 0);
-      if (p.mods.trickBonus && chosen.rank <= 9) effVal = Math.min(9, effVal + p.mods.trickBonus);
-      if (p.mods.wandCupBonus && (chosen.suit === 'wands' || chosen.suit === 'cups') && chosen.rank <= 9) effVal = Math.min(9, effVal + p.mods.wandCupBonus);
-      if (p.mods.sunBoost && (chosen.suit === 'cups' || chosen.suit === 'pentacles') && chosen.rank <= 9) effVal = Math.min(9, effVal + p.mods.sunBoost);
+
       const isLeadingPlay = trickPlays.length === 0;
+      const isLastPlay = trickPlays.length === trickOrder.length - 1;
       const isTrumpCardPlay = !!(trumpCard && getCardSuit(chosen) === getCardSuit(trumpCard) && !roundMods.abolishTrump && !roundMods.noTrumpChariot);
+
+      let faceWinValue = 0;
+      if (p.mods.ironBloodedKnight && (chosen.rank === 12 || chosen.rank === 14)) faceWinValue = 11;
+      else if (p.mods.knowledgeMoorKing && chosen.rank === 14) faceWinValue = 10;
+
+      let effVal = chosen.rank <= 10 ? chosen.rank : (faceWinValue || 0);
+      if (p.mods.degenerateTen) {
+        effVal = 10;
+      } else if (chosen.rank <= 9) {
+        if (p.mods.trickBonus) effVal = Math.min(9, effVal + p.mods.trickBonus);
+        if (p.mods.nightOwlLastBonus && isLastPlay) effVal = Math.min(9, effVal + 1);
+        if (p.mods.wandCupBonus && (chosen.suit === 'wands' || chosen.suit === 'cups')) effVal = Math.min(9, effVal + p.mods.wandCupBonus);
+        if (p.mods.sunBoost && (chosen.suit === 'cups' || chosen.suit === 'pentacles')) effVal = Math.min(9, effVal + p.mods.sunBoost);
+      }
+      if (p.mods.worldTrickBonus && chosen.rank <= 10) effVal = Math.min(10, effVal + p.mods.worldTrickBonus);
       if (p.mods.nonTrumpPenalty && !isTrumpCardPlay && effVal > 1) effVal = Math.max(1, effVal - p.mods.nonTrumpPenalty);
       if (p.mods.jackpotBoost && trumpCard && (getCardSuit(chosen) === getCardSuit(trumpCard) || (chosen.rank && chosen.rank === trumpCard.rank))) { effVal = Math.min(10, effVal + 4); p.actingDone = true; }
       if (p.mods.trickPenalty && effVal > 1) effVal = Math.max(1, effVal - p.mods.trickPenalty);
@@ -517,127 +522,52 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       if (roundMods.forbidSuit && roundMods.forbidOwner !== p.id && chosen.suit === roundMods.forbidSuit && !p.mods.handImmune && !roundMods.globalImmunity && p.hand.length > 0) {
         players[roundMods.forbidOwner]?.hand.push(p.hand.pop());
       }
-      trickPlays.push({
+      const playObj = {
         playerId: p.id,
         card: chosen,
         effValue: effVal,
         effSuit: chosen.suit,
         isTenOverride: chosen.rank === 10 || !!p.mods.degenerateTen,
         countsAsTrump: !!p.mods.countsAsTrump || (!!p.mods.cupsAreTrump && chosen.suit === 'cups'),
-        faceCanWin: !!p.mods.faceCanWin,
-        winsTies: !!p.mods.winsTies
-      });
+        countsAsLead: !!p.mods.countsAsLead,
+        faceCanWin: faceWinValue > 0,
+        faceWinValue,
+        astronomerTenAsAce: !!p.mods.astronomerWild,
+        winsTies: !!p.mods.winsTies,
+        absorbed: false
+      };
+      trickPlays.push(playObj);
 
-      // Suit Actions (100% parity with live game — respects all defensive, trap, Dawn Paladin & doubleSuit mods!)
-      let chosenAbsorbedByPaladin = false;
-      if (!roundMods.globalImmunity && !roundMods.cancelSuitActions && !p.mods.silenced) {
-        const times = p.mods.doubleSuit ? 2 : 1;
-        if (p.mods.doubleSuit) p.actingDone = true;
+      // Unified Face Card (King) & 4 Suit Actions (100% parity with unified engine!)
+      if (!roundMods.cancelSuitActions && !p.mods.silenced) {
+        const uState = {
+          version: 2,
+          rngState: (Math.floor(rng() * 0xffffffff) >>> 0) || 1,
+          phase: 'TRICK',
+          players,
+          deck,
+          grave,
+          trumpCard,
+          trickPlays,
+          roundMods,
+          revealed: {},
+          logs: []
+        };
         if (chosen.rank === 14 && target) {
-          const mIdx = target.hand.findIndex(c => c.suit === chosen.suit);
-          if (mIdx !== -1) p.hand.push(target.hand.splice(mIdx, 1)[0]);
-          if (p.pathwayId === 16 && p.seq === 2) p.actingDone = true;
+          face_king(uState, { actor: p, target, kingCard: chosen, tokens: [] });
         }
-        if ((chosen.suit === 'swords' || roundMods.weatherSwords || chosen.suit === 'wands') && target && target.mods.redirectNext) {
-          target.mods.redirectNext = false;
-          target.hand.push(...drawN(1));
-          target.actingDone = true;
-          const alt = players.find(o => o.id !== p.id && o.id !== target.id && !skippedThisRound.has(o.id)) || p;
-          target = alt;
-        }
-        if ((chosen.suit === 'swords' || roundMods.weatherSwords) && target) {
-          target.targetedThisRound = true;
-          const canBlock = !p.mods.unblockable && !roundMods.spatialLock && !roundMods.apocalypse;
-          const knIdx = canBlock ? target.hand.findIndex(c => c.rank === 12) : -1;
-          if (knIdx !== -1) {
-            const knCard = target.hand.splice(knIdx, 1)[0];
-            target.faceCounts.N++;
-            // Activate Instant Knight Suit Action!
-            if (knCard.suit === 'pentacles') target.hand.push(...drawN(1));
-            else if (knCard.suit === 'cups' && grave.length > 0) target.hand.push(grave.shift());
-            else if (knCard.suit === 'swords' && p.pouch.length > 0 && !p.mods.pouchImmune) grave.unshift(p.pouch.pop());
-            else if (knCard.suit === 'wands' && p.hand.length > 0 && !p.mods.handImmune) discardSmart(p, grave, 1);
-            grave.unshift(knCard);
-            if (target.pathwayId === 8 && (target.seq === 8 || target.seq === 7)) target.actingDone = true;
-          } else if (target.mods.dawnPaladin) {
-            // Dawn Paladin: attacking Sword enters target's Pouch (or Hand if full)!
-            chosenAbsorbedByPaladin = true;
-            if (target.pouch.length < (target.mods.maxPouch || 3)) target.pouch.push(chosen);
-            else target.hand.push(chosen);
-            target.actingDone = true;
-          } else if (
-            target.mods.clownFigurine &&
-            target.pouch.length > 0 &&
-            target.hand.length > 0 &&
-            (target.pouch.some(c => c.rank === target.seq || c.rank === 10) || target.pouch.length <= 2 || rng() < 0.55)
-          ) {
-            // Optional Paper Figurine (like Knight) — Hand↔Bag swap blocks the Sword
-            target.mods.clownFigurine = false;
-            const pIdx = Math.floor(rng() * target.pouch.length);
-            const hIdx = Math.floor(rng() * target.hand.length);
-            const tmp = target.pouch[pIdx];
-            target.pouch[pIdx] = target.hand[hIdx];
-            target.hand[hIdx] = tmp;
-            if (target.pathwayId === 0 && target.seq === 8) target.actingDone = true;
-          } else if (target.mods.pouchImmune) {
-            if (target.mods.counterPunch) { discardSmart(p, grave, 1); target.actingDone = true; }
-            if (target.pathwayId === 12 && target.seq === 7) target.actingDone = true;
-          } else if (target.pouch.length > 0) {
-            const hits = (roundMods.apocalypse ? 2 : 1) * times;
-            let destroyed = 0;
-            for (let h = 0; h < hits && target.pouch.length > 0; h++) {
-              const pIdx = Math.floor(rng() * target.pouch.length);
-              const hit = target.pouch.splice(pIdx, 1)[0];
-              grave.unshift(hit);
-              if (hit.rank === 11 || target.mods.despairTraps) {
-                target.faceCounts.P++;
-                if (p.pouch.length > 0) target.hand.push(p.pouch.pop());
-                else if (p.hand.length > 0) target.hand.push(p.hand.pop());
-                if ((target.pathwayId === 3 || target.pathwayId === 0) && target.seq === 4) target.actingDone = true;
-              } else {
-                target.pouchLostThisRound = true;
-                destroyed++;
-              }
-            }
-            if (destroyed > 0) {
-              if (p.mods.assassinSwordDraw) p.hand.push(...drawN(1));
-              if ((p.pathwayId === 7 && p.seq === 9) || (p.pathwayId === 3 && (p.seq === 9 || p.seq === 7 || p.seq === 1)) || (p.pathwayId === 5 && p.seq === 4) || (p.pathwayId === 8 && p.seq === 7) || (p.pathwayId === 4 && p.seq === 8)) p.actingDone = true;
-            }
-          }
-        } else if (chosen.suit === 'wands' && target) {
-          target.targetedThisRound = true;
-          const canBlock = !p.mods.unblockable && !roundMods.spatialLock && !roundMods.apocalypse;
-          const qnIdx = canBlock ? target.hand.findIndex(c => c.rank === 13) : -1;
-          if (qnIdx !== -1) {
-            const qnCard = target.hand.splice(qnIdx, 1)[0];
-            target.faceCounts.Q++;
-            // Activate Instant Queen Suit Action!
-            if (qnCard.suit === 'pentacles') target.hand.push(...drawN(1));
-            else if (qnCard.suit === 'cups' && grave.length > 0) target.hand.push(grave.shift());
-            else if (qnCard.suit === 'swords' && p.pouch.length > 0 && !p.mods.pouchImmune) grave.unshift(p.pouch.pop());
-            else if (qnCard.suit === 'wands' && p.hand.length > 0 && !p.mods.handImmune) discardSmart(p, grave, 1);
-            grave.unshift(qnCard);
-          } else if (target.mods.handImmune) {
-            if (target.mods.counterPunch) { discardSmart(p, grave, 1); target.actingDone = true; }
-            if (target.pathwayId === 3 && target.seq === 8) target.hand.push(...drawN(1));
-            if (target.pathwayId === 12 && target.seq === 7) target.actingDone = true;
-          } else {
-            for (let h = 0; h < times; h++) {
-              if (target.mods.sunFloor && target.hand.length <= 3) break;
-              if (target.hand.length > 0) { discardSmart(target, grave, 1); target.lostCardThisRound = true; }
-              else { target.skipNextTurn = true; if (p.pathwayId === 7 && p.seq === 1) p.actingDone = true; break; }
-            }
-            if ((p.pathwayId === 15 && p.seq === 9) || (p.pathwayId === 3 && (p.seq === 8 || p.seq === 5)) || (p.pathwayId === 4 && p.seq === 8)) p.actingDone = true;
-          }
-        } else if (chosen.suit === 'pentacles') {
-          p.hand.push(...drawN(times));
-          if ((p.pathwayId === 16 && p.seq === 9) || (p.pathwayId === 21 && p.seq === 5) || (p.pathwayId === 19 && (p.seq === 8 || p.seq === 7))) p.actingDone = true;
-        } else if (chosen.suit === 'cups') {
-          for (let h = 0; h < times && grave.length > 0; h++) p.hand.push(grave.shift());
-          if ((p.pathwayId === 18 && p.seq === 8) || (p.pathwayId === 21 && p.seq === 8) || (p.pathwayId === 13 && p.seq === 9)) p.actingDone = true;
-        }
+        const sRes = resolveSuitAction(uState, chosen.suit, {
+          actor: p,
+          target,
+          sourceCard: chosen,
+          allowInterrupt: false,
+          autoResolveInterrupts: true,
+          tokens: []
+        });
+        if (sRes?.absorbedByPaladin) playObj.absorbed = true;
+        if (uState.deck !== deck) { deck.length = 0; deck.push(...uState.deck); }
+        if (uState.grave !== grave) { grave.length = 0; grave.push(...uState.grave); }
       }
-      if (chosenAbsorbedByPaladin) trickPlays[trickPlays.length - 1].absorbed = true;
 
       // Play-based Acting checks (100% parity with live game)
       if (p.pathwayId === 4 && p.seq === 9 && chosen.rank <= 6) p.actingDone = true;
@@ -667,13 +597,13 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
           winCardTaken = true;
         }
       }
-      // Emperor S6 Baron of Corruption: after trick, take 1 played trick card into your Pouch!
+      // Emperor S6 Baron of Corruption: after trick, take 1 played trick card into your Bag!
       for (const pl of players) {
-        if (pl.mods.baronPouch && pl.pouch.length < (pl.mods.maxPouch || 3)) {
+        if (pl.mods.baronBag && pl.bag.length < (pl.mods.maxBag || 3)) {
           const avail = trickPlays.filter(tp => !tp.absorbed);
           const pickTp = avail.find(tp => tp.card.type === 'minor' && (tp.card.rank === 10 || tp.card.rank <= pl.seq)) || avail[0];
           if (pickTp) {
-            pl.pouch.push(pickTp.card);
+            pl.bag.push(pickTp.card);
             pickTp.absorbed = true;
           }
         }
@@ -694,7 +624,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       if (winner.pathwayId === 5 && (winner.seq === 9 || winner.seq === 8 || winner.seq === 6 || winner.seq === 2 || winner.seq === 1)) winner.actingDone = true;
       if (winner.pathwayId === 7 && (winner.seq === 5 || winner.seq === 4 || winner.seq === 3 || winner.seq === 2)) winner.actingDone = true;
       if (winner.pathwayId === 8 && (winner.seq === 2 || winner.seq === 1)) winner.actingDone = true;
-      if (winner.pathwayId === 9 && (winner.seq === 4 || (winner.seq === 1 && winner.mods.addedDeckToPouch))) winner.actingDone = true;
+      if (winner.pathwayId === 9 && (winner.seq === 4 || (winner.seq === 1 && winner.mods.addedDeckToBag))) winner.actingDone = true;
       if (winner.pathwayId === 10 && (winner.seq === 7 || winner.seq === 1)) winner.actingDone = true;
       if (winner.pathwayId === 13 && winner.seq === 2) winner.actingDone = true;
       if (winner.pathwayId === 14 && (winner.seq === 7 || winner.seq === 3 || winner.seq === 2)) winner.actingDone = true;
@@ -706,7 +636,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       if (winner.pathwayId === 21 && (winner.seq === 6 || winner.seq === 1)) winner.actingDone = true;
 
       const mockState = { players, deck, grave, trumpCard, trickPlays, round };
-      const trumpIsKey = trumpCard && trumpCard.type === 'minor' && (trumpCard.rank === 10 || trumpCard.rank === 1 || trumpCard.rank === winner.seq || !!findValidAscensionSubset([...winner.pouch, trumpCard], winner.seq, winner.mods));
+      const trumpIsKey = trumpCard && trumpCard.type === 'minor' && (trumpCard.rank === 10 || trumpCard.rank === 1 || trumpCard.rank === winner.seq || !!findValidAscensionSubset([...winner.bag, trumpCard], winner.seq, winner.mods));
       const gamble = isNNBrain(winner)
         ? queryBrain(winner, mockState, 4)
         : (winner.mods.luckyTwoSuits ? true : (!trumpIsKey && winner.depth >= 3 ? false : rng() < 0.25));
@@ -738,11 +668,11 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
     // End-of-round Acting checks (100% parity with live game)
     const maxHandLen = Math.max(...players.map(pl => pl.hand.length));
     for (const p of players) {
-      if (!p.pouchLostThisRound && !p.lostCardThisRound) p.safeRoundsCount = (p.safeRoundsCount || 0) + 1;
-      if (p.pathwayId === 0 && p.seq === 8 && !p.pouchLostThisRound) p.actingDone = true;
-      if (p.pathwayId === 1 && p.seq === 5 && !p.pouchLostThisRound && !p.lostCardThisRound) p.actingDone = true;
-      if (p.pathwayId === 3 && p.seq === 4 && p.pouch.length >= 2) p.actingDone = true;
-      if (p.pathwayId === 8 && p.seq === 6 && !p.pouchLostThisRound) p.actingDone = true;
+      if (!p.bagLostThisRound && !p.lostCardThisRound) p.safeRoundsCount = (p.safeRoundsCount || 0) + 1;
+      if (p.pathwayId === 0 && p.seq === 8 && !p.bagLostThisRound) p.actingDone = true;
+      if (p.pathwayId === 1 && p.seq === 5 && !p.bagLostThisRound && !p.lostCardThisRound) p.actingDone = true;
+      if (p.pathwayId === 3 && p.seq === 4 && p.bag.length >= 2) p.actingDone = true;
+      if (p.pathwayId === 8 && p.seq === 6 && !p.bagLostThisRound) p.actingDone = true;
       if (p.pathwayId === 8 && p.seq === 5 && p.safeRoundsCount >= 2) p.actingDone = true;
       if (p.pathwayId === 10 && (p.seq === 9 || p.seq === 8)) {
         const cnts = {};
@@ -751,17 +681,17 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
       }
       if (p.pathwayId === 20 && p.seq === 2 && p.hand.length >= maxHandLen) p.actingDone = true;
       if (p.pathwayId === 11 && p.seq === 9 && !p.targetedThisRound) p.actingDone = true;
-      if (p.pathwayId === 12 && p.seq === 7 && !p.pouchLostThisRound && !p.lostCardThisRound) p.actingDone = true;
-      if (p.pathwayId === 11 && p.seq === 1 && (p.hand.length >= 5 || p.pouch.length >= 3)) p.actingDone = true;
-      if (p.pathwayId === 14 && p.seq === 9 && p.pouch.length <= 1) p.actingDone = true;
-      if (p.pathwayId === 14 && p.seq === 6 && !p.pouchLostThisRound) p.actingDone = true;
-      if (p.pathwayId === 17 && p.seq === 5 && !p.pouchLostThisRound) p.actingDone = true;
+      if (p.pathwayId === 12 && p.seq === 7 && !p.bagLostThisRound && !p.lostCardThisRound) p.actingDone = true;
+      if (p.pathwayId === 11 && p.seq === 1 && (p.hand.length >= 5 || p.bag.length >= 3)) p.actingDone = true;
+      if (p.pathwayId === 14 && p.seq === 9 && p.bag.length <= 1) p.actingDone = true;
+      if (p.pathwayId === 14 && p.seq === 6 && !p.bagLostThisRound) p.actingDone = true;
+      if (p.pathwayId === 17 && p.seq === 5 && !p.bagLostThisRound) p.actingDone = true;
       if (p.pathwayId === 18 && p.seq === 2 && p.hand.length >= 6) p.actingDone = true;
       if (p.pathwayId === 19 && p.seq === 5 && p.hand.length >= 4) p.actingDone = true;
-      if (p.pathwayId === 21 && p.seq === 9 && !p.pouchLostThisRound && p.pouch.length > 0) p.actingDone = true;
+      if (p.pathwayId === 21 && p.seq === 9 && !p.bagLostThisRound && p.bag.length > 0) p.actingDone = true;
     }
 
-    // 5. Phase 3 — Ascend Only (once per turn; strict 3-phase: Pouch -> Trick -> Ascend)
+    // 5. Phase 3 — Ascend Only (once per turn; strict 3-phase: Bag -> Trick -> Ascend)
     // Snapshot who *can* ascend before choices — used for dense per-round ascent/deny credit.
     const couldAscend = {};
     for (const p of players) {
@@ -769,13 +699,13 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
         couldAscend[p.id] = false;
         continue;
       }
-      const pool = p.mods.handAscend ? [...p.pouch, ...p.hand] : p.pouch;
+      const pool = p.mods.handAscend ? [...p.bag, ...p.hand] : p.bag;
       couldAscend[p.id] = !!findValidAscensionSubset(pool, p.seq, p.mods);
     }
 
     for (const p of players) {
       if (skippedThisRound.has(p.id) || p.mods.ascendLocked || p.ascendedThisRound) continue;
-      const ascPool = p.mods.handAscend ? [...p.pouch, ...p.hand] : p.pouch;
+      const ascPool = p.mods.handAscend ? [...p.bag, ...p.hand] : p.bag;
       const subset = findValidAscensionSubset(ascPool, p.seq, p.mods);
       if (subset) {
         const mockState = { players, deck, grave, trumpCard: null, trickPlays: [], round };
@@ -785,13 +715,13 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
             : (p.seq === 1 || p.hand.length >= (p.depth >= 4 ? 2 : 4) || (p.depth >= 3 && p.seq <= 3))
         );
         if (doReckless) {
-          // Emperor S9 Lawyer: if ascending using ±1 leeway, keep 1 used ingredient card in Pouch!
+          // Emperor S9 Lawyer: if ascending using ±1 leeway, keep 1 used ingredient card in Bag!
           const exactCheck = checkAscensionMath(subset, p.seq, { ...p.mods, mathLeeway: 0 });
           const usedLeeway = !exactCheck.valid && !!p.mods.lawyerKeepOne;
           const keepCard = usedLeeway && subset.length > 0 ? subset[0] : null;
           const spentCards = keepCard ? subset.filter(c => c.uid !== keepCard.uid) : subset;
           const setU = new Set(spentCards.map(c => c.uid));
-          p.pouch = p.pouch.filter(c => !setU.has(c.uid));
+          p.bag = p.bag.filter(c => !setU.has(c.uid));
           if (p.mods.handAscend) p.hand = p.hand.filter(c => !setU.has(c.uid));
           grave.unshift(...spentCards);
           const wasDigested = p.actingDone;
@@ -851,7 +781,7 @@ function runHeadlessGame({ playerCount = 4, handLimitMode = '10-7', aiMode = 'nn
     // Sample board stats
     for (const pl of players) { pl.handSum += pl.hand.length; pl.handSamples++; }
     stats.avgHandSum += players.reduce((a, p) => a + p.hand.length, 0) / players.length;
-    stats.avgPouchSum += players.reduce((a, p) => a + p.pouch.length, 0) / players.length;
+    stats.avgBagSum += players.reduce((a, p) => a + p.bag.length, 0) / players.length;
     stats.avgGraveSum += grave.length;
     stats.avgDeckSum += deck.length;
     stats.samples++;

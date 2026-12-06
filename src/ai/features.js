@@ -13,10 +13,10 @@ function buildCardKeySigns(state, pId, candidates, phaseTag = 'trick') {
   return candidates.map(c => {
     const isMinor = c.type === 'minor';
     const completesNow = isMinor && (c.rank <= p.seq || c.rank === 10)
-      && findValidAscensionSubset([...p.pouch, c], p.seq, p.mods) !== null;
-    const isExact = isMinor && (c.rank === p.seq || (c.rank === 10 && (phaseTag !== 'pouch' || completesNow)));
+      && findValidAscensionSubset([...p.bag, c], p.seq, p.mods) !== null;
+    const isExact = isMinor && (c.rank === p.seq || (c.rank === 10 && (phaseTag !== 'bag' || completesNow)));
     const isKey = isMinor && (isExact || completesNow);
-    const isPair = isMinor && c.rank < p.seq && p.pouch.some(pc => pc.rank && pc.rank + c.rank === p.seq);
+    const isPair = isMinor && c.rank < p.seq && p.bag.some(pc => pc.rank && pc.rank + c.rank === p.seq);
     const keyVal = isKey ? (phaseTag === 'trick' ? -2.2 : 2.0) : 0;
     const pairVal = isPair ? (phaseTag === 'trick' ? -1.0 : 1.2) : 0;
     const rankStr = isMinor && c.rank <= 10 ? (phaseTag === 'trick' ? c.rank / 10 : (c.rank <= p.seq ? 0.5 : -0.8)) : 0;
@@ -43,7 +43,7 @@ function buildCardKeySigns(state, pId, candidates, phaseTag = 'trick') {
     }
     let disrupt = 0;
     if (phaseTag === 'trick' && isMinor && oppLeading) {
-      if (c.suit === 'swords' && oppLeading.pouch.length >= 1) disrupt = oppLeading.pouch.length >= 2 ? 1.4 : 0.8;
+      if (c.suit === 'swords' && oppLeading.bag.length >= 1) disrupt = oppLeading.bag.length >= 2 ? 1.4 : 0.8;
       else if (c.suit === 'wands' && oppLeading.hand.length <= 3) disrupt = 1.2;
       else if (c.rank === 14 && oppLeading.hand.length >= 3) disrupt = 0.9;
     }
@@ -68,15 +68,15 @@ function extractBoardFeatures(state, pId, handLimitMode) {
   if (!p) return new Array(16).fill(0);
   const opps = state.players.filter(o => o.id !== pId);
   const cap = getHandLimit(p.seq, handLimitMode);
-  const canAsc = findValidAscensionSubset(p.pouch, p.seq, p.mods) !== null ? 1 : 0;
+  const canAsc = findValidAscensionSubset(p.bag, p.seq, p.mods) !== null ? 1 : 0;
   const bestOppSeq = opps.length ? Math.min(...opps.map(o => o.seq)) : 9;
   const avgOppHand = opps.length ? opps.reduce((a, o) => a + o.hand.length, 0) / opps.length : 5;
-  const avgOppPouch = opps.length ? opps.reduce((a, o) => a + o.pouch.length, 0) / opps.length : 1;
+  const avgOppBag = opps.length ? opps.reduce((a, o) => a + o.bag.length, 0) / opps.length : 1;
   const majorCnt = p.hand.filter(c => c.type === 'major').length;
   return [
     p.seq / 9,
     Math.min(1, p.hand.length / 10),
-    p.pouch.length / 3,
+    p.bag.length / 3,
     p.actingDone ? 1 : 0,
     Math.min(1, (p.abilityCastsThisSeq || 0) / 3),
     canAsc,
@@ -86,7 +86,7 @@ function extractBoardFeatures(state, pId, handLimitMode) {
     (state.trickPlays[0]?.card?.rank || 0) / 10,
     bestOppSeq / 9,
     Math.min(1, avgOppHand / 10),
-    avgOppPouch / 3,
+    avgOppBag / 3,
     Math.min(1, state.round / 25),
     cap / 10,
     Math.min(1, majorCnt / 3)
@@ -106,17 +106,27 @@ function getCardUniqueId(c) {
 // [0..13]  14 Hand Rank counts (A..K)
 // [14..17] 4 Hand Suit counts (Swd, Wnd, Pnt, Cup)
 // [18..28] 11 Bipolar Major Arcana visibility (+1 for Major 2k, -1 for Major 2k+1, 0 unknown)
-// [29..42] 14 Pouch (+1) & Market/Trump (+0.5) Rank indicators
+// [29..42] 14 Bag (+1) & Market/Trump (+0.5) Rank indicators
 // [43..46] 4 Top-5 Grave Suit counts
 // [47..50] 4 Known Top-5 Deck / Revealed Opp Hand Suit hints
 // [51..55] 5 Pathway & Sequence context (pathwayId/21, seq/9, canAscend, actingDone, casts/3)
-// [56..71] 16 Board Scalars (Hand, Cap, Pouch, Deck, Grave, Trump, Lead, Opp Seqs/Hands, Round/50)
+// [56..71] 16 Board Scalars (Hand, Cap, Bag, Deck, Grave, Trump, Lead, Opp Seqs/Hands, Round/50)
 const NN_HIGH_VAL_ABILITY_TAGS = new Set([
-  'draw_2', 'omniscient_eye', 'author_coincidence', 'life_giver', 'white_angel', 'reboot_trick',
-  'steal_trump_hand', 'steal_pouch_safe', 'crimson_moon', 'reaper_strike', 'devil_desire',
-  'filthy_monarch', 'hijack_trump', 'steal_time', 'undying_revive', 'pale_emperor',
-  'soul_harvest', 'grave_best_to_hand', 'witch_burn', 'tsunami_aoe', 'plague_aoe', 'catastrophe_aoe',
-  'pleasure_gift', 'pleasure_gift', 'student_deduce', 'mysticism_cycle', 'telepathist_reveal', 'copy_ability', 'grafting', 'prisoner_restraint'
+  'z0q6_faceless', 'z0q1_attendant_of_mysteries',
+  'z1q2_planeswalker',
+  'z3q7_witch', 'z3q6_pleasure', 'z3q5_affliction', 'z3q2_catastrophe',
+  'z4q2_duke_of_entropy',
+  'z5q4_cataclysmic_interrer',
+  'z6q7_cryptologist', 'z6q5_dream_stealer', 'z6q4_parasite', 'z6q2_trojan_horse_of_destiny', 'z6q1_worm_of_time',
+  'z7q5_reaper',
+  'z9q8_student_of_ratiocination', 'z9q6_polymath', 'z9q5_mysticism_magister', 'z9q2_wisdom_angel', 'z9q1_omniscient_eye',
+  'z10q1_snake_of_mercury',
+  'z11q8_telepathist', 'z11q2_discerner', 'z11q1_author',
+  'z13q6_spirit_guide', 'z13q4_undying', 'z13q1_pale_emperor',
+  'z14q9_prisoner',
+  'z15q6_devil', 'z15q1_filthy_monarch',
+  'z18q7_vampire', 'z18q2_life_giver', 'z18q1_beauty_goddess',
+  'z19q1_white_angel'
 ]);
 
 // Schema v2 feature width: 88 base + 2 race/ability + 22 Chaos-in-hand = 112
@@ -141,7 +151,7 @@ function extractCardIdFeatures(state, pId, handLimitMode, phaseTag = 'trick') {
     }
   }
 
-  // Market / Trump [29..42] (+0.5) & Pouch (+1.0)
+  // Market / Trump [29..42] (+0.5) & Bag (+1.0)
   const market = [...(state.centerDraft || []), ...(state.trumpCard ? [state.trumpCard] : [])];
   for (const c of market) {
     if (c.type === 'minor') {
@@ -152,7 +162,7 @@ function extractCardIdFeatures(state, pId, handLimitMode, phaseTag = 'trick') {
       if (vec[18 + pairIdx] === 0) vec[18 + pairIdx] = (c.majorId % 2 === 0) ? 0.5 : -0.5;
     }
   }
-  for (const c of p.pouch) {
+  for (const c of p.bag) {
     if (c.type === 'minor') {
       const rIdx = Math.max(0, Math.min(13, (c.rank || 1) - 1));
       vec[29 + rIdx] = 1.0;
@@ -178,27 +188,27 @@ function extractCardIdFeatures(state, pId, handLimitMode, phaseTag = 'trick') {
   // Pathway & Sequence context [51..55]
   vec[51] = (p.pathwayId || 0) / 21;
   vec[52] = p.seq / 9;
-  vec[53] = findValidAscensionSubset(p.pouch, p.seq, p.mods) ? 1.0 : 0.0;
+  vec[53] = findValidAscensionSubset(p.bag, p.seq, p.mods) ? 1.0 : 0.0;
   vec[54] = p.actingDone ? 1.0 : 0.0;
   vec[55] = Math.min(1, (p.abilityCastsThisSeq || 0) / 3);
 
   // 16 Board Scalars [56..71]
   const scalars = extractBoardFeatures(state, pId, handLimitMode);
   for (let i = 0; i < 16; i++) vec[56 + i] = scalars[i];
-  // 4 Explicit Phase Context Bits [72..75] (Pouch, Draft, Trick, Ascend)
-  vec[72] = phaseTag === 'pouch' ? 1.0 : 0.0;
+  // 4 Explicit Phase Context Bits [72..75] (Bag, Draft, Trick, Ascend)
+  vec[72] = phaseTag === 'bag' ? 1.0 : 0.0;
   vec[73] = phaseTag === 'draft' ? 1.0 : 0.0;
   vec[74] = phaseTag === 'trick' ? 1.0 : 0.0;
   vec[75] = phaseTag === 'ascend' ? 1.0 : 0.0;
 
-  // Per-Opponent Targeting Features [76..84] (3 Opponents x [seq/9, hand/10, pouch/3]) so selectTarget outputs [36..38] see each rival!
+  // Per-Opponent Targeting Features [76..84] (3 Opponents x [seq/9, hand/10, bag/3]) so selectTarget outputs [36..38] see each rival!
   const opps = (state.players || []).filter(o => o.id !== pId && !o.skippedThisRound);
   for (let k = 0; k < 3; k++) {
     const o = opps[k];
     if (o) {
       vec[76 + k * 3] = (o.seq || 0) / 9;
       vec[77 + k * 3] = Math.min(1, (o.hand?.length || 0) / 10);
-      vec[78 + k * 3] = Math.min(1, (o.pouch?.length || 0) / 3);
+      vec[78 + k * 3] = Math.min(1, (o.bag?.length || 0) / 3);
     }
   }
 
@@ -207,7 +217,7 @@ function extractCardIdFeatures(state, pId, handLimitMode, phaseTag = 'trick') {
   vec[85] = !p.actingDone ? 1.0 : 0.0;
   vec[86] = NN_HIGH_VAL_ABILITY_TAGS.has(curTag) ? 1.0 : 0.0;
   const tc = state.trumpCard;
-  vec[87] = (tc && tc.type === 'minor' && (tc.rank === 10 || tc.rank === 1 || tc.rank === p.seq || !!findValidAscensionSubset([...p.pouch, tc], p.seq, p.mods))) ? 1.0 : 0.0;
+  vec[87] = (tc && tc.type === 'minor' && (tc.rank === 10 || tc.rank === 1 || tc.rank === p.seq || !!findValidAscensionSubset([...p.bag, tc], p.seq, p.mods))) ? 1.0 : 0.0;
 
   // Schema v2 [88..111]: identity among all 198 Sequence abilities + 22 Chaos Event presence
   // Ability index = pathwayId * 9 + (9 - seq)  → 0..197
@@ -229,7 +239,7 @@ function extractCardIdFeatures(state, pId, handLimitMode, phaseTag = 'trick') {
 //  [0..13]  14 Rank scores (A..K)
 //  [14..17] 4 Suit scores (Swd, Wnd, Pnt, Cup)
 //  [18..28] 11 Bipolar Major Arcana scores (+ for 2k, - for 2k+1)
-//  [29..35] 7 Explicit Actions (29:SeqAbility, 30:Chaos, 31:Gamble, 32:RecklessAsc, 33:TuckYes, 34:UnclogPouch, 35:Interrupt)
+//  [29..35] 7 Explicit Actions (29:SeqAbility, 30:Chaos, 31:Gamble, 32:RecklessAsc, 33:TuckYes, 34:UnclogBag, 35:Interrupt)
 
 export {
   extractBoardFeatures,

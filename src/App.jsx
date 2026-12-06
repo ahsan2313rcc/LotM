@@ -8,7 +8,8 @@ import {
 
 import { sfx } from './audio/sfx.js';
 import {
-  SUITS, SUIT_META, getCardSuit, RANK_LABELS, ROMAN, TARGETED_ABILITY_TAGS, PATHWAYS
+  SUITS, SUIT_META, getCardSuit, RANK_LABELS, ROMAN,
+  TARGETED_ABILITY_TAGS, COPY_ABILITY_TAGS, TARGETED_CHAOS_TAGS, PATHWAYS
 } from './data/constants.js';
 import {
   mulberry32, shuffle, buildMinorDeck, buildMajorCard, cardCode, suitCode,
@@ -17,7 +18,7 @@ import {
 import {
   pCode, pzCode, instantCastCode, abilityCastCode, digestionCode, boardState,
   mergeActionCode, fogPrivateOps, fogNetlistAction, fogNetlistText,
-  formatSpentPouchCodes, parseCardCode, splitTopLevelActions, parseNetlistToFrames,
+  formatSpentBagCodes, parseCardCode, splitTopLevelActions, parseNetlistToFrames,
   SAMPLE_REPLAY_NETLIST
 } from './utils/netlist.js';
 import {
@@ -29,6 +30,18 @@ import {
 import {
   pickDiscardCardIdx, discardSmart, applyHeadlessAbility, applyHeadlessChaos, runHeadlessGame
 } from './ai/headless.js';
+import {
+  executeChaosEvent as unifiedChaosEvent,
+  executeSequenceAbility as unifiedSequenceAbility,
+  resolveSuitAction as unifiedSuitAction,
+  face_king as unifiedFaceKing,
+  step as unifiedEngineStep,
+  getLegalCommands as unifiedLegalCommands,
+  stateToNetlist,
+  netlistToState,
+  parseAnyNetlistToReplayFrames,
+  runUnifiedSimGame
+} from './engine/index.js';
 import { makePolicyNet, isPolicyNet } from './ai/PolicyNet.js';
 import { policyPick } from './ai/ppoBridge.js';
 import { makeBrowserRLNet, isBrowserRLNet } from './ai/browserRL/BrowserRLNet.js';
@@ -96,7 +109,7 @@ export default function App() {
     }
     if (!isPolicyNet(net)) return candidates[0];
     const tier = net.tier === 'medium' ? 'medium' : 'small';
-    const ctx = phaseTag === 'draft' ? 'draft' : phaseTag === 'pouch' ? 'pouch' : 'trick';
+    const ctx = phaseTag === 'draft' ? 'draft' : phaseTag === 'bag' ? 'bag' : 'trick';
     const pick = policyPick(net, state, pId, ctx, { candidates }, tier);
     if (pick?.card) {
       const match = candidates.find(c => c === pick.card || c?.uid === pick.card?.uid);
@@ -213,7 +226,7 @@ export default function App() {
     undigested: 0,
     mentalBreaks: 0,
     handSum: 0,
-    pouchSum: 0,
+    bagSum: 0,
     graveSum: 0,
     deckSum: 0,
     suitCounts: { swords: 0, wands: 0, pentacles: 0, cups: 0 },
@@ -330,7 +343,7 @@ export default function App() {
   }, [exportLogsToNetlist]);
 
   const openReplayWithNetlist = useCallback((netlistText, title = 'Custom Netlist Replay') => {
-    const frames = parseNetlistToFrames(netlistText);
+    const frames = parseAnyNetlistToReplayFrames(netlistText);
     setReplayInput(netlistText);
     setReplayFrames(frames);
     setReplayStep(0);
@@ -363,15 +376,15 @@ export default function App() {
       pick('pentacles', 14), // King
       buildMajorCard(2) // High Priestess
     ];
-    const humanPouch = [
+    const humanBag = [
       pick('cups', 4),
       pick('pentacles', 5),
       pick('swords', 11) // Page Trap
     ];
     const opp1Hand = [pick('pentacles', 9), pick('swords', 8), pick('cups', 3), pick('wands', 5), pick('pentacles', 2)];
-    const opp1Pouch = [pick('wands', 4), pick('swords', 5)];
+    const opp1Bag = [pick('wands', 4), pick('swords', 5)];
     const opp2Hand = [pick('cups', 7), pick('swords', 4), pick('wands', 2), pick('pentacles', 6)];
-    const opp2Pouch = [pick('cups', 3), pick('pentacles', 6)];
+    const opp2Bag = [pick('cups', 3), pick('pentacles', 6)];
     const grave = [pick('swords', 9), pick('cups', 2), pick('wands', 11), pick('pentacles', 1), pick('swords', 3), pick('cups', 8)];
     const trumpCard = pick('cups', 6);
     const allMajors = PATHWAYS.map(p => p.id).filter(id => id !== 2 && id !== 4).map(id => buildMajorCard(id));
@@ -381,17 +394,17 @@ export default function App() {
       {
         id: 0, name: 'Tester (You)', isHuman: true, pathwayId: pId, seq: seqNum,
         actingDone: false, abilityUsed: false, abilityCastsThisSeq: 0, skipNextTurn: false, skippedThisRound: false,
-        hand: humanHand, pouch: humanPouch, pouchLostThisRound: false, targetedThisRound: false, lostCardThisRound: false, mods: {}
+        hand: humanHand, bag: humanBag, bagLostThisRound: false, targetedThisRound: false, lostCardThisRound: false, mods: {}
       },
       {
         id: 1, name: 'Dummy A (Audrey)', isHuman: false, pathwayId: (pId + 1) % 22, seq: 8,
         actingDone: false, abilityUsed: false, abilityCastsThisSeq: 0, skipNextTurn: false, skippedThisRound: false,
-        hand: opp1Hand, pouch: opp1Pouch, pouchLostThisRound: false, targetedThisRound: false, lostCardThisRound: false, mods: {}
+        hand: opp1Hand, bag: opp1Bag, bagLostThisRound: false, targetedThisRound: false, lostCardThisRound: false, mods: {}
       },
       {
         id: 2, name: 'Dummy B (Alger)', isHuman: false, pathwayId: (pId + 2) % 22, seq: 7,
         actingDone: false, abilityUsed: false, abilityCastsThisSeq: 0, skipNextTurn: false, skippedThisRound: false,
-        hand: opp2Hand, pouch: opp2Pouch, pouchLostThisRound: false, targetedThisRound: false, lostCardThisRound: false, mods: {}
+        hand: opp2Hand, bag: opp2Bag, bagLostThisRound: false, targetedThisRound: false, lostCardThisRound: false, mods: {}
       }
     ];
 
@@ -400,7 +413,7 @@ export default function App() {
         id: 3,
         headerCode: `T1= ${cardCode(trumpCard)}`,
         actions: [],
-        details: [{ text: `Trick Phase ready (Trump: ${cardShortName(trumpCard)}). Use the Phase Stepper to run full Pouch → Draft → Trick → Ascend flow.`, tone: 'gold' }],
+        details: [{ text: `Trick Phase ready (Trump: ${cardShortName(trumpCard)}). Use the Phase Stepper to run full Bag → Draft → Trick → Ascend flow.`, tone: 'gold' }],
         text: `Trick Phase ready (Trump: ${cardShortName(trumpCard)}).`,
         tone: 'gold',
         code: `T1= ${cardCode(trumpCard)}`
@@ -467,8 +480,8 @@ export default function App() {
       abilityCastsThisSeq: 0,
       skipNextTurn: false,
       hand: [],
-      pouch: [],
-      pouchLostThisRound: false,
+      bag: [],
+      bagLostThisRound: false,
       targetedThisRound: false,
       lostCardThisRound: false,
       mods: {},
@@ -487,8 +500,8 @@ export default function App() {
         abilityUsed: false,
         skipNextTurn: false,
         hand: [],
-        pouch: [],
-        pouchLostThisRound: false,
+        bag: [],
+        bagLostThisRound: false,
         targetedThisRound: false,
         lostCardThisRound: false,
         mods: {},
@@ -519,9 +532,9 @@ export default function App() {
       trickTurnIdx: 0,
       trickPlays: [],
       trickWinnerId: null,
-      phase: 'POUCH_ADD', // POUCH_ADD -> DRAFT -> TRICK -> TRICK_REWARD -> ASCEND
+      phase: 'BAG_ADD', // BAG_ADD -> DRAFT -> TRICK -> TRICK_REWARD -> ASCEND
       roundMods: {},
-      pendingInteraction: null, // { type: 'TARGET' | 'INTERRUPT' | 'GAMBLE_SUIT' | 'POUCH_SWAP', ... }
+      pendingInteraction: null, // { type: 'TARGET' | 'INTERRUPT' | 'GAMBLE_SUIT' | 'BAG_SWAP', ... }
       spectatorMode: false,
       logs: buildGameInitLogs(
         players,
@@ -530,7 +543,7 @@ export default function App() {
       winnerId: null
     };
 
-    // Start Round 1: draw 1 card for everyone, AI tucks 1 card into Pouch, human picks Pouch card
+    // Start Round 1: draw 1 card for everyone, AI tucks 1 card into Bag, human picks Bag card
     const started = beginRoundDraw(initialState);
     setGame(started);
     setScreen('playing');
@@ -547,13 +560,13 @@ export default function App() {
       {
         id: 0, name: `P1 (${brainLabel(p1Brain)})`, isHuman: false, pathwayId: pid1, seq: 9,
         actingDone: false, abilityUsed: false, abilityCastsThisSeq: 0, skipNextTurn: false,
-        hand: [], pouch: [], pouchLostThisRound: false, targetedThisRound: false, lostCardThisRound: false,
+        hand: [], bag: [], bagLostThisRound: false, targetedThisRound: false, lostCardThisRound: false,
         mods: {}, brain: p1Brain
       },
       {
         id: 1, name: `P2 (${brainLabel(p2Brain)})`, isHuman: false, pathwayId: pid2, seq: 9,
         actingDone: false, abilityUsed: false, abilityCastsThisSeq: 0, skipNextTurn: false,
-        hand: [], pouch: [], pouchLostThisRound: false, targetedThisRound: false, lostCardThisRound: false,
+        hand: [], bag: [], bagLostThisRound: false, targetedThisRound: false, lostCardThisRound: false,
         mods: {}, brain: p2Brain
       }
     ];
@@ -564,7 +577,7 @@ export default function App() {
     const initialState = {
       round: 1, dealerIdx: 0, players, deck, grave: [], centerDraft: [], trumpCard: null,
       draftOrder: [], draftTurnIdx: 0, trickOrder: [], trickTurnIdx: 0, trickPlays: [], trickWinnerId: null,
-      phase: 'POUCH_ADD', roundMods: {}, pendingInteraction: null, spectatorMode: true,
+      phase: 'BAG_ADD', roundMods: {}, pendingInteraction: null, spectatorMode: true,
       seatBrains: [p1Brain, p2Brain],
       logs: buildGameInitLogs(
         players,
@@ -572,8 +585,6 @@ export default function App() {
       ),
       winnerId: null
     };
-    // Temporarily drive AI automation using each seat's brain
-    setAiBrainMode(p1Brain);
     const started = beginRoundDraw(initialState);
     setGame(started);
     setScreen('playing');
@@ -645,37 +656,23 @@ export default function App() {
   // Activate the Suit Action of a Knight or Queen whenever played as an Instant Interrupt!
   function applyInstantFaceSuitAction(s, blocker, attacker, faceCard) {
     if (!faceCard || s.roundMods?.cancelSuitActions) return;
-    if (faceCard.suit === 'pentacles') {
-      const r = drawCardsFromDeck(s, 1);
-      s.deck = r.deck; s.grave = r.grave;
-      blocker.hand.push(...r.drawn);
-      s.logs = addLog(s.logs, `INSTANT PENTACLE! ${blocker.name}'s ${cardShortName(faceCard)} drew 1 card from Deck!`, 'emerald', r.drawn.map(c => '+' + cardCode(c)).join(','), { appendEffect: true });
-    } else if (faceCard.suit === 'cups') {
-      if (s.grave.length > 0) {
-        const pulled = s.grave.shift();
-        blocker.hand.push(pulled);
-        s.logs = addLog(s.logs, `INSTANT CUP! ${blocker.name}'s ${cardShortName(faceCard)} pulled ${cardShortName(pulled)} from Grave!`, 'info', `+${cardCode(pulled)}g`, { appendEffect: true });
-      }
-    } else if (faceCard.suit === 'swords' && attacker && !attacker.mods?.pouchImmune && attacker.pouch.length > 0) {
-      const idx = Math.floor(Math.random() * attacker.pouch.length);
-      const hit = attacker.pouch.splice(idx, 1)[0];
-      s.grave.unshift(hit);
-      attacker.pouchLostThisRound = true;
-      s.logs = addLog(s.logs, `INSTANT SWORD! ${blocker.name}'s ${cardShortName(faceCard)} destroyed 1 of ${attacker.name}'s Pouch cards!`, 'danger', `${pCode(attacker.id)}: -/${cardCode(hit)}`, { appendEffect: true });
-    } else if (faceCard.suit === 'wands' && attacker && !attacker.mods?.handImmune && attacker.hand.length > 0) {
-      if (!(attacker.mods?.sunFloor && attacker.hand.length <= 3)) {
-        if (attacker.isHuman) {
-          s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: 1, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: `${blocker.name}'s Instant ${cardShortName(faceCard)} forces you to discard 1 card.` };
-          attacker.lostCardThisRound = true;
-          s.logs = addLog(s.logs, `INSTANT WAND! ${blocker.name}'s ${cardShortName(faceCard)} forces you to choose 1 card to discard.`, 'danger');
-        } else {
-          const dIdx = pickDiscardCardIdx(attacker.hand, attacker.seq);
-          const dropped = attacker.hand.splice(dIdx, 1)[0];
-          s.grave.unshift(dropped);
-          attacker.lostCardThisRound = true;
-          s.logs = addLog(s.logs, `INSTANT WAND! ${blocker.name}'s ${cardShortName(faceCard)} forced ${attacker.name} to discard ${cardShortName(dropped)}!`, 'danger', `${pCode(attacker.id)}: -${cardCode(dropped)}`, { appendEffect: true });
-        }
-      }
+    const tokens = [];
+    const res = unifiedSuitAction(s, faceCard.suit, {
+      actor: blocker,
+      target: attacker,
+      sourceCard: faceCard,
+      isInstantFace: true,
+      allowInterrupt: false,
+      autoResolveInterrupts: false,
+      allowHumanChoose: !!attacker?.isHuman,
+      tokens
+    });
+    if (res?.needsChoice) {
+      s.pending = res.needsChoice;
+      s.pendingInteraction = { type: 'UNIFIED_PENDING', pending: res.needsChoice };
+    }
+    if (tokens.length > 0) {
+      s.logs = addLog(s.logs, `INSTANT ${SUIT_META[faceCard.suit]?.name?.toUpperCase() || ''}! ${blocker.name}'s ${cardShortName(faceCard)}: ${tokens.join(', ')}`, 'emerald', tokens.join(', '), { appendEffect: true });
     }
   }
 
@@ -686,7 +683,7 @@ export default function App() {
         ...p,
         abilityUsed: false,
         ascendedThisRound: false,
-        pouchLostThisRound: false,
+        bagLostThisRound: false,
         targetedThisRound: false,
         lostCardThisRound: false,
         mods: {}
@@ -697,10 +694,10 @@ export default function App() {
       pendingInteraction: null
     };
 
-    // Emit Round/Pouch header FIRST so Mental Break recoveries & AI Pouch tucks stay cleanly inside R{n}=
+    // Emit Round/Bag header FIRST so Mental Break recoveries & AI Bag tucks stay cleanly inside R{n}=
     const preInactive = s.players.filter(pl => pl.skipNextTurn).map(pl => `${pCode(pl.id)}x`);
     const roundHeaderTop = preInactive.length > 0 ? `R${s.round}= (${preInactive.join(', ')})` : `R${s.round}=`;
-    s.logs = addLog(s.logs, `Round ${s.round} — Phase 1: Pouch Management${preInactive.length > 0 ? ` (Inactive this round: ${s.players.filter(pl => pl.skipNextTurn).map(pl => pl.name).join(', ')})` : ''}.`, 'info', roundHeaderTop, { newPhase: true });
+    s.logs = addLog(s.logs, `Round ${s.round} — Phase 1: Bag Management${preInactive.length > 0 ? ` (Inactive this round: ${s.players.filter(pl => pl.skipNextTurn).map(pl => pl.name).join(', ')})` : ''}.`, 'info', roundHeaderTop, { newPhase: true });
 
     // Start-of-turn: NO initial draw! Players who ended last round at 0 cards skip this round & draw 2 to recover.
     for (let i = 0; i < s.players.length; i++) {
@@ -715,15 +712,15 @@ export default function App() {
         continue;
       }
 
-      // AI Phase 1 Pouch Tucking (respects selected Heuristic Depth 1-6 / NN Easy / NN Medium!)
-      const maxP = p.mods.maxPouch || 3;
-      if (!p.isHuman && p.pouch.length > 0 && !p.mods.savantSubtract) {
-        for (let pi = p.pouch.length - 1; pi >= 0; pi--) {
-          const pc = p.pouch[pi];
+      // AI Phase 1 Bag Tucking (respects selected Heuristic Depth 1-6 / NN Easy / NN Medium!)
+      const maxP = p.mods.maxBag || 3;
+      if (!p.isHuman && p.bag.length > 0 && !p.mods.savantSubtract) {
+        for (let pi = p.bag.length - 1; pi >= 0; pi--) {
+          const pc = p.bag[pi];
           if (pc.type === 'minor' && pc.rank <= 9 && pc.rank > p.seq) {
-            const evicted = p.pouch.splice(pi, 1)[0];
+            const evicted = p.bag.splice(pi, 1)[0];
             s.grave.unshift(evicted);
-            s.logs = addLog(s.logs, `${p.name} discarded stale ${cardShortName(evicted)} from Pouch.`, 'muted', `${pCode(p.id)}: -/${cardCode(evicted)}`);
+            s.logs = addLog(s.logs, `${p.name} discarded stale ${cardShortName(evicted)} from Bag.`, 'muted', `${pCode(p.id)}: -/${cardCode(evicted)}`);
           }
         }
       }
@@ -731,9 +728,9 @@ export default function App() {
         const seatBrain = p.brain || aiBrainMode;
         const evalAscent = isAscentBrain(seatBrain) ? makeAscentNet() : null;
         const evalHard = evalAscent ? null : makeCardNet(seatBrain);
-        if (!findValidAscensionSubset(p.pouch, p.seq, p.mods)) {
+        if (!findValidAscensionSubset(p.bag, p.seq, p.mods)) {
           const hNums = p.hand.filter(c => c.type === 'minor' && ((c.rank >= 1 && c.rank <= p.seq) || c.rank === 10));
-          const comb = [...p.pouch, ...hNums];
+          const comb = [...p.bag, ...hNums];
           let bestSub = null;
           const lim = Math.min(comb.length, 10);
           for (let mask = 1; mask < (1 << lim); mask++) {
@@ -749,35 +746,37 @@ export default function App() {
           }
           if (bestSub) {
             const keepSet = new Set(bestSub.sub.map(c => c.uid));
-            while (p.pouch.length + bestSub.fromH.length > maxP) {
-              const rIdx = p.pouch.findIndex(c => !keepSet.has(c.uid));
+            while (p.bag.length + bestSub.fromH.length > maxP) {
+              const rIdx = p.bag.findIndex(c => !keepSet.has(c.uid));
               if (rIdx === -1) break;
-              const droppedP = p.pouch.splice(rIdx, 1)[0];
+              const droppedP = p.bag.splice(rIdx, 1)[0];
               s.grave.unshift(droppedP);
-              s.logs = addLog(s.logs, `${p.name} discarded ${cardShortName(droppedP)} from Pouch.`, 'muted', `${pCode(p.id)}: -/${cardCode(droppedP)}`);
+              s.logs = addLog(s.logs, `${p.name} discarded ${cardShortName(droppedP)} from Bag.`, 'muted', `${pCode(p.id)}: -/${cardCode(droppedP)}`);
             }
             for (const hc of bestSub.fromH) {
-              if (p.pouch.length < maxP) {
+              if (p.bag.length < maxP) {
                 p.hand = p.hand.filter(c => c.uid !== hc.uid);
-                p.pouch.push(hc);
-                s.logs = addLog(s.logs, `${p.name} tucked ${cardShortName(hc)} into Pouch.`, 'muted', `${pCode(p.id)}: +/${cardCode(hc)}`);
+                p.bag.push(hc);
+                const tuckDesc = s.spectatorMode ? cardShortName(hc) : '1 face-down card';
+                s.logs = addLog(s.logs, `${p.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(hc)}`);
               }
             }
-          } else if (p.pouch.length < maxP) {
+          } else if (p.bag.length < maxP) {
             let pick = null;
-            const cands = p.hand.filter(c => c.type === 'minor' && (c.rank <= p.seq || c.rank === 10 || (p.pouch.length < 2 && c.rank === 11)));
+            const cands = p.hand.filter(c => c.type === 'minor' && (c.rank <= p.seq || c.rank === 10 || (p.bag.length < 2 && c.rank === 11)));
             if (evalAscent && cands.length > 0) {
-              pick = selectCardLiveAscent(evalAscent, s, p.id, cands, 'pouch');
+              pick = selectCardLiveAscent(evalAscent, s, p.id, cands, 'bag');
             } else if (evalHard && cands.length > 0) {
-              pick = selectCardLiveHard(evalHard, s, p.id, cands, 'pouch');
+              pick = selectCardLiveHard(evalHard, s, p.id, cands, 'bag');
             } else {
               const nonTen = hNums.filter(c => c.rank !== 10).sort((a, b) => b.rank - a.rank);
-              pick = nonTen[0] || (p.pouch.length < 2 ? p.hand.find(c => c.type === 'minor' && c.rank === 11) : null);
+              pick = nonTen[0] || (p.bag.length < 2 ? p.hand.find(c => c.type === 'minor' && c.rank === 11) : null);
             }
             if (pick) {
               p.hand = p.hand.filter(c => c.uid !== pick.uid);
-              p.pouch.push(pick);
-              s.logs = addLog(s.logs, `${p.name} tucked ${cardShortName(pick)} into Pouch.`, 'muted', `${pCode(p.id)}: +/${cardCode(pick)}`);
+              p.bag.push(pick);
+              const tuckDesc = s.spectatorMode ? cardShortName(pick) : '1 face-down card';
+              s.logs = addLog(s.logs, `${p.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(pick)}`);
             }
           }
         }
@@ -786,10 +785,10 @@ export default function App() {
 
     const human = s.players.find(p => p.isHuman);
     // Spectator / all-AI: skip interactive Bag phase (AI already tucked above)
-    if (!human || human.skipNextTurn || (human.hand.length === 0 && human.pouch.length === 0) || s.spectatorMode) {
+    if (!human || human.skipNextTurn || (human.hand.length === 0 && human.bag.length === 0) || s.spectatorMode) {
       return startDraftPhase(s);
     }
-    s.phase = 'POUCH_ADD';
+    s.phase = 'BAG_ADD';
     return s;
   }
 
@@ -855,1792 +854,180 @@ export default function App() {
     return logs;
   }
 
-  // Resolve a Major Arcana Chaos Event (FIFO) + Grave Recycle X
+  // Helper: normalize a live React game state into a unified-engine-compatible state clone
+  function toUnifiedState(state) {
+    const mappedPhase = state.phase === 'BAG_ADD' ? 'BAG' : state.phase;
+    let activeSeat = state.activeSeat;
+    if (activeSeat == null) {
+      if (mappedPhase === 'DRAFT') activeSeat = state.draftOrder?.[state.draftTurnIdx ?? 0] ?? 0;
+      else if (mappedPhase === 'TRICK') activeSeat = state.trickOrder?.[state.trickTurnIdx ?? 0] ?? 0;
+      else if (mappedPhase === 'TRICK_REWARD') activeSeat = state.trickWinnerId ?? 0;
+      else activeSeat = 0;
+    }
+    const rawPending = state.pending || (state.pendingInteraction?.type === 'UNIFIED_PENDING' ? state.pendingInteraction.pending : null);
+    return {
+      ...state,
+      version: 2,
+      phase: mappedPhase,
+      activeSeat,
+      rngState: state.rngState || ((Math.floor(Math.random() * 0xffffffff) >>> 0) || 1),
+      bagDoneSeats: [...(state.bagDoneSeats || [])],
+      ascendDoneSeats: [...(state.ascendDoneSeats || [])],
+      players: state.players.map(p => ({
+        ...p,
+        hand: [...(p.hand || [])],
+        bag: [...(p.bag || [])],
+        exiledBagUids: [...(p.exiledBagUids || [])],
+        pageTrapUids: [...(p.pageTrapUids || [])],
+        mods: { ...(p.mods || {}) },
+        faceCounts: { ...(p.faceCounts || { K: 0, Q: 0, N: 0, P: 0 }) }
+      })),
+      deck: [...(state.deck || [])],
+      grave: [...(state.grave || [])],
+      centerDraft: [...(state.centerDraft || [])],
+      trickPlays: (state.trickPlays || []).map(tp => ({ ...tp })),
+      roundMods: { ...(state.roundMods || {}) },
+      revealed: { ...(state.revealed || {}) },
+      pending: rawPending ? JSON.parse(JSON.stringify(rawPending)) : null,
+      pendingQueue: (state.pendingQueue || []).map(x => JSON.parse(JSON.stringify(x))),
+      netlistLog: [...(state.netlistLog || [])],
+      logs: [...(state.logs || [])]
+    };
+  }
+
+  // Dispatch a Netlist Command directly against a live or Lab state (used by UnifiedPendingModal & Lab Console!)
+  function dispatchNetlistCommand(state, cmdStr) {
+    const uState = toUnifiedState(state);
+    const res = unifiedEngineStep(uState, cmdStr, { interactive: true, enforceTiming: false });
+    if (!res.ok) {
+      return {
+        ...state,
+        logs: addLog(state.logs, `Command rejected (${cmdStr}): ${res.error}`, 'danger')
+      };
+    }
+    const next = res.state;
+    if (next.phase === 'BAG') next.phase = 'BAG_ADD';
+    const outCode = res.outNetlist.join(', ');
+    next.logs = addLog(next.logs, `NETLIST: ${outCode || cmdStr}`, 'gold', outCode || cmdStr);
+    next.pendingInteraction = next.pending ? { type: 'UNIFIED_PENDING', pending: next.pending } : null;
+    return next;
+  }
+
+  // Resolve a Major Arcana Chaos Event (ANYTIME!) via Unified Engine + Grave Recycle X
   // opts.asTrick: Major was played into the trick — do NOT log as instant cast
   function resolveChaosEvent(state, playerId, majorCard, targetOppId = null, opts = {}) {
     sfx.chaosEvent();
-    let s = {
-      ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })),
-      deck: [...state.deck],
-      grave: [...state.grave],
-      roundMods: { ...state.roundMods }
-    };
+    const s = toUnifiedState(state);
     const actor = s.players[playerId];
-    actor.hand = actor.hand.filter(c => c.uid !== majorCard.uid);
+    if (!actor || !majorCard) return state;
 
     const others = s.players.filter(p => p.id !== playerId && !p.skippedThisRound);
-    const target = (targetOppId !== null && s.players[targetOppId] && !s.players[targetOppId].skippedThisRound) ? s.players[targetOppId] : (others[0] || null);
+    const target = (targetOppId !== null && s.players[targetOppId] && !s.players[targetOppId].skippedThisRound)
+      ? s.players[targetOppId]
+      : (others[0] || null);
     const id = majorCard.majorId;
+    const pw = PATHWAYS[id];
 
-    const isTargetedChaos = [1, 3, 6, 17].includes(id);
+    const isTargetedChaos = TARGETED_CHAOS_TAGS.has(pw?.chaosTag);
     if (!opts.asTrick) {
       const tgt = (isTargetedChaos && target) ? pCode(target.id) : null;
-      s.logs = addLog(s.logs, `CHAOS EVENT! ${actor.name} invokes ${majorCard.roman}. ${majorCard.name} (Recycles ${id} from Grave).`, 'chaos', instantCastCode(actor, `X${id}`, tgt));
-    }
-
-    // Guard Trump-dependent Chaos Events if Trump Card is not revealed yet (Phase 1 Pouch)
-    if ((id === 0 || id === 16) && !s.trumpCard) {
-      actor.hand.push(majorCard);
-      s.logs = addLog(s.logs, `Wait until the Trump Card is revealed (after Draft) to invoke ${majorCard.roman}. ${majorCard.name}!`, 'danger');
-      return s;
-    }
-
-    // AI / spectator: same chaos table as headless training engine
-    if (!actor.isHuman) {
-      const draw = (n) => {
-        const out = [];
-        for (let i = 0; i < n; i++) {
-          if (s.deck.length === 0 && s.grave.length > 0) {
-            s.deck = shuffle([...s.grave], Math.random);
-            s.grave = [];
-          }
-          if (s.deck.length > 0) out.push(s.deck.shift());
-        }
-        return out;
-      };
-      s.trumpCard = applyHeadlessChaos(
-        actor, majorCard, target, s.players, s.deck, s.grave, s.trumpCard, s.roundMods, draw, Math.random
+      s.logs = addLog(
+        s.logs,
+        `CHAOS EVENT! ${actor.name} invokes ${majorCard.roman}. ${majorCard.name} (Recycles ${id} from Grave).`,
+        'chaos',
+        instantCastCode(actor, `X${id}`, tgt)
       );
-      s.logs = addLog(s.logs, `Chaos resolved via shared engine (X${id}).`, 'chaos', null, { appendEffect: true });
-      return s;
     }
 
-    // Human: interactive chaos (modals) — effects mirror applyHeadlessChaos
-    if (id === 0) { // Fool: swap Trump with any Hand card
-      const swapCands = actor.hand;
-      if (swapCands.length > 0 && s.trumpCard) {
-        if (actor.isHuman) {
-          s.pendingInteraction = {
-            type: 'HAND_SWAP_TRUMP',
-            title: 'The Fool Chaos — Choose a Hand Card to Become the New Trump Card',
-            cards: swapCands
-          };
-        } else {
-          const chosenSwap = swapCands[0];
-          actor.hand = actor.hand.filter(c => c.uid !== chosenSwap.uid);
-          actor.hand.push(s.trumpCard);
-          s.trumpCard = chosenSwap;
-          s.roundMods.trumpChanged = true;
-          s.logs = addLog(s.logs, `Trump Card swapped to ${cardShortName(chosenSwap)}!`, 'chaos', `(T=${cardCode(chosenSwap)})`);
-        }
-      }
-    } else if (id === 1) { // Magician: swap Pouch with opp
-      if (actor.pouch.length > 0 && target && target.pouch.length > 0) {
-        const aCard = actor.pouch.pop();
-        const tCard = target.pouch.pop();
-        actor.pouch.push(tCard);
-        target.pouch.push(aCard);
-        s.logs = addLog(
-          s.logs,
-          `${actor.name} swapped a Pouch card with ${target.name}!`,
-          'chaos',
-          `${pCode(actor.id)}/B(${cardCode(aCard)})↔${pCode(target.id)}/B(${cardCode(tCard)})`,
-          { appendEffect: true }
-        );
-      }
-    } else if (id === 2) { // High Priestess: peek & reorder top 3
-      if (s.deck.length >= 2) {
-        const cnt = Math.min(3, s.deck.length);
-        if (actor.isHuman) {
-          s.pendingInteraction = {
-            type: 'DECK_REORDER',
-            title: 'High Priestess Chaos — Reorder Top 3 Deck Cards',
-            cards: s.deck.slice(0, cnt),
-            count: cnt
-          };
-          s.logs = addLog(s.logs, `${actor.name} divined the top ${cnt} Deck cards.`, 'chaos');
-        } else {
-          const beforeCodes = s.deck.slice(0, cnt).map(cardCode).join(',');
-          const top = s.deck.splice(0, cnt);
-          top.sort((a, b) => (b.rank || 10) - (a.rank || 10));
-          s.deck = [...top, ...s.deck];
-          const afterCodes = top.map(cardCode).join(',');
-          const code = beforeCodes !== afterCodes
-            ? `k^${boardState(`${beforeCodes}>${afterCodes}`)}`
-            : `k^: V(${afterCodes})`;
-          s.logs = addLog(s.logs, `${actor.name} divined and reordered the top ${cnt} Deck cards.`, 'chaos', code, { appendEffect: true });
-        }
-      }
-    } else if (id === 3) { // Empress: opponent discards 1 card if they do not reveal a Page (even if Pouch empty!)
-      if (target && !s.roundMods.globalImmunity) {
-        let revealedPage = false;
-        let revealedCard = null;
-        if (target.pouch.length > 0 && !target.mods.pouchImmune) {
-          const idx = Math.floor(Math.random() * target.pouch.length);
-          revealedCard = target.pouch[idx];
-          if (revealedCard.rank === 11) {
-            target.pouch.splice(idx, 1);
-            s.grave.unshift(revealedCard);
-            revealedPage = true;
-            s.logs = addLog(s.logs, `Empress exposed and destroyed ${target.name}'s Page Trap (${cardShortName(revealedCard)})!`, 'danger', `${pCode(target.id)}: /V(${cardCode(revealedCard)}), -/${cardCode(revealedCard)}`, { appendEffect: true });
-          } else {
-            s.logs = addLog(s.logs, `Empress revealed ${target.name}'s Pouch card: ${cardShortName(revealedCard)} (not a Page).`, 'chaos', `${pCode(target.id)}: /V(${cardCode(revealedCard)})`, { appendEffect: true });
-          }
-        }
-        if (!revealedPage && !target.mods.handImmune && target.hand.length > 0) {
-          if (target.isHuman) {
-            const queens = target.hand.filter(c => c.rank === 13);
-            if (queens.length > 0 && !actor.isHuman) {
-              s.pendingInteraction = { type: 'INTERRUPT', source: 'chaos_discard', attackType: 'wand', attackerId: playerId, card: majorCard, blockCards: queens, blockCard: queens[0], discardCount: 1, reason: `Empress Chaos (${revealedCard ? 'revealed ' + cardShortName(revealedCard) : 'no Page in Pouch'}) forces you to discard 1 card.` };
-            } else {
-              s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: 1, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: `Empress Chaos: ${revealedCard ? 'Revealed ' + cardShortName(revealedCard) + ' (not a Page)' : 'No Page in Pouch'} — choose 1 card to discard.` };
-            }
-          } else {
-            const dIdx = pickDiscardCardIdx(target.hand, target.seq);
-            const d = target.hand.splice(dIdx, 1)[0];
-            s.grave.unshift(d);
-            target.lostCardThisRound = true;
-            s.logs = addLog(s.logs, `Empress Chaos: ${target.name} did not reveal a Page and discarded ${cardShortName(d)}.`, 'chaos', `${pCode(target.id)}: -${cardCode(d)}`, { appendEffect: true });
-          }
-        }
-      }
-    } else if (id === 4) { // Emperor: invert trick rankings
-      s.roundMods.invertTrick = true;
-      s.logs = addLog(s.logs, `Emperor inverted the trick: LOWEST number wins!`, 'chaos', 'inv', { appendEffect: true });
-    } else if (id === 5) { // Hierophant: opps without Trump Suit discard 1
-      const reqSuit = getCardSuit(s.trumpCard) || 'swords';
-      for (const o of others) {
-        if (!o.hand.some(c => getCardSuit(c) === reqSuit) && o.hand.length > 0 && !o.mods.handImmune) {
-          if (o.isHuman) {
-            s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: 1, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: `Hierophant Chaos: You lack ${SUIT_META[reqSuit].name} — choose 1 card to discard.` };
-            s.logs = addLog(s.logs, `${o.name} lacked ${SUIT_META[reqSuit].name} and must choose 1 card to discard.`, 'chaos');
-          } else {
-            const dIdx = pickDiscardCardIdx(o.hand, o.seq);
-            const dropped = o.hand.splice(dIdx, 1)[0];
-            s.grave.unshift(dropped);
-            s.logs = addLog(s.logs, `${o.name} lacked ${SUIT_META[reqSuit].name} and discarded ${cardShortName(dropped)}.`, 'chaos', `${pCode(o.id)}: -${cardCode(dropped)}`, { appendEffect: true });
-          }
-        }
-      }
-    } else if (id === 6) { // Lovers: swap random Hand card with target
-      if (actor.hand.length > 0 && target && target.hand.length > 0) {
-        const aIdx = Math.floor(Math.random() * actor.hand.length);
-        const tIdx = Math.floor(Math.random() * target.hand.length);
-        const aC = actor.hand[aIdx];
-        const tC = target.hand[tIdx];
-        actor.hand[aIdx] = tC;
-        target.hand[tIdx] = aC;
-        s.logs = addLog(s.logs, `${actor.name} and ${target.name} exchanged 1 random Hand card.`, 'chaos', `${pCode(actor.id)}↔${pCode(target.id)} H(${cardCode(aC)}↔${cardCode(tC)})`, { appendEffect: true });
-      }
-    } else if (id === 7) { // Chariot: leading suit cannot be trumped
-      s.roundMods.noTrumpChariot = true;
-      s.logs = addLog(s.logs, `Chariot locked the trick: Leading Suit cannot be trumped!`, 'chaos', 'noT', { appendEffect: true });
-    } else if (id === 8) { // Strength: all Pouches & Hands immune this turn
-      s.roundMods.globalImmunity = true;
-      s.logs = addLog(s.logs, `Strength protects all Pouches and Hands from Swords/Wands this round!`, 'chaos', 'immAll', { appendEffect: true });
-    } else if (id === 9) { // Hermit: take top card from Grave before recycle
-      if (s.grave.length > 0) {
-        const taken = s.grave.shift();
-        actor.hand.push(taken);
-        s.logs = addLog(s.logs, `${actor.name} retrieved ${cardShortName(taken)} from the Grave.`, 'chaos', `+${cardCode(taken)}g`, { appendEffect: true });
-      }
-    } else if (id === 10) { // Wheel of Fortune: everyone passes 1 left + draws 1
-      const passed = s.players.map(p => (p.hand.length > 0 ? p.hand.pop() : null));
-      const wheelParts = [];
-      s.players.forEach((p, idx) => {
-        const fromIdx = (idx - 1 + s.players.length) % s.players.length;
-        const got = passed[fromIdx];
-        if (got) {
-          p.hand.push(got);
-          wheelParts.push(`${pCode(p.id)}: +${cardCode(got)}s`);
-        }
-        const r = drawCardsFromDeck(s, 1);
-        s.deck = r.deck; s.grave = r.grave;
-        p.hand.push(...r.drawn);
-        if (r.drawn.length > 0) wheelParts.push(`${pCode(p.id)}: ${r.drawn.map(c => '+' + cardCode(c)).join(',')}`);
-      });
-      s.logs = addLog(s.logs, `Wheel of Fortune rotated 1 Hand card left and drew 1 for everyone!`, 'chaos', wheelParts.join(', ') || 'rotL', { appendEffect: true });
-    } else if (id === 11) { // Justice: richest gives 1 to poorest
-      const sorted = [...s.players].sort((a, b) => b.hand.length - a.hand.length);
-      const rich = sorted[0];
-      const poor = sorted[sorted.length - 1];
-      if (rich.id !== poor.id && rich.hand.length > 0) {
-        const given = rich.hand.pop();
-        poor.hand.push(given);
-        s.logs = addLog(s.logs, `Justice balanced hands: ${rich.name} gave 1 card to ${poor.name}.`, 'chaos', `${pCode(rich.id)}>${pCode(poor.id)}(${cardCode(given)})`, { appendEffect: true });
-      }
-    } else if (id === 12) { // Hanged Man: discard 2 -> top 2 of Deck to Pouch
-      const r = drawCardsFromDeck(s, 2);
-      s.deck = r.deck; s.grave = r.grave;
-      const gainedCodes = [];
-      for (const c of r.drawn) {
-        if (actor.pouch.length < (actor.mods.maxPouch || 3)) { actor.pouch.push(c); gainedCodes.push('+/' + cardCode(c)); }
-        else { actor.hand.push(c); gainedCodes.push('+' + cardCode(c)); }
-      }
-      if (actor.isHuman && actor.hand.length > 0) {
-        const cnt = Math.min(2, actor.hand.length);
-        s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: cnt, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: `Hanged Man Chaos: Choose ${cnt} Hand card(s) to sacrifice.` };
-        s.logs = addLog(s.logs, `${actor.name} invoked Hanged Man (${gainedCodes.join(', ')}) — choose ${cnt} Hand card(s) to sacrifice.`, 'chaos', gainedCodes.join(','), { appendEffect: true });
-      } else {
-        const sac = [];
-        for (let k = 0; k < 2 && actor.hand.length > 0; k++) {
-          const dIdx = pickDiscardCardIdx(actor.hand, actor.seq);
-          const dc = actor.hand.splice(dIdx, 1)[0];
-          s.grave.unshift(dc);
-          sac.push('-' + cardCode(dc));
-        }
-        s.logs = addLog(s.logs, `${actor.name} sacrificed ${sac.length} Hand cards to tuck Deck cards into Pouch!`, 'chaos', [...sac, ...gainedCodes].join(','), { appendEffect: true });
-      }
-    } else if (id === 13) { // Death: destroy 1 from every Pouch
-      const deathParts = [];
-      for (const p of s.players) {
-        if (p.pouch.length > 0 && !p.mods.pouchImmune) {
-          const idx = Math.floor(Math.random() * p.pouch.length);
-          const rem = p.pouch.splice(idx, 1)[0];
-          s.grave.unshift(rem);
-          p.pouchLostThisRound = true;
-          deathParts.push(`${pCode(p.id)}: -/${cardCode(rem)}`);
-        }
-      }
-      s.logs = addLog(s.logs, `Death destroyed 1 face-down card from every unprotected Bag!`, 'danger', deathParts.join(', ') || 'all -/B', { appendEffect: true });
-    } else if (id === 14) { // Temperance: cancel Suit Actions this trick
-      s.roundMods.cancelSuitActions = true;
-      s.logs = addLog(s.logs, `Temperance silenced Suit Actions for the rest of this trick.`, 'chaos', 'noSuit', { appendEffect: true });
-    } else if (id === 15) { // Devil: every opp discards 1 or loses 1 Pouch
-      const devilParts = [];
-      for (const o of others) {
-        if (s.roundMods.globalImmunity) continue;
-        if (o.hand.length > 1 && !o.mods.handImmune) {
-          if (o.isHuman) {
-            const queens = o.hand.filter(c => c.rank === 13);
-            if (queens.length > 0 && !actor.isHuman) {
-              s.pendingInteraction = { type: 'INTERRUPT', source: 'chaos_discard', attackType: 'wand', attackerId: playerId, card: majorCard, blockCards: queens, blockCard: queens[0], discardCount: 1, reason: 'The Devil Chaos forces you to discard 1 card.' };
-            } else {
-              s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: 1, destination: 'grave', selectedUids: [], reason: 'The Devil Chaos — choose 1 Hand card to discard.' };
-            }
-          } else {
-            const dIdx = pickDiscardCardIdx(o.hand, o.seq);
-            const dc = o.hand.splice(dIdx, 1)[0];
-            s.grave.unshift(dc);
-            o.lostCardThisRound = true;
-            devilParts.push(`${pCode(o.id)}: -${cardCode(dc)}`);
-          }
-        } else if (o.pouch.length > 0 && !o.mods.pouchImmune) {
-          const rem = o.pouch.pop();
-          s.grave.unshift(rem);
-          o.pouchLostThisRound = true;
-          devilParts.push(`${pCode(o.id)}: -/${cardCode(rem)}`);
-        }
-      }
-      s.logs = addLog(s.logs, `The Devil forced every opponent to sacrifice a card!`, 'danger', devilParts.join(', ') || null, { appendEffect: true });
-    } else if (id === 16) { // Tower: destroy Trump, replace with top card in Grave
-      const oldTrump = s.trumpCard;
-      if (s.grave.length > 0) {
-        s.trumpCard = s.grave.shift();
-        if (oldTrump) s.grave.unshift(oldTrump);
-      }
-      s.roundMods.trumpChanged = true;
-      s.logs = addLog(s.logs, `The Tower shattered the Trump Card! New Trump: ${cardShortName(s.trumpCard)}.`, 'chaos', `(T=${cardCode(s.trumpCard)})`);
-    } else if (id === 17) { // Star: inspect opp Pouch + draw 1
-      const r = drawCardsFromDeck(s, 1);
-      s.deck = r.deck; s.grave = r.grave;
-      actor.hand.push(...r.drawn);
-      const starParts = r.drawn.map(c => '+' + cardCode(c));
-      if (target && target.pouch.length > 0) starParts.push(`${pCode(target.id)}: /V(${target.pouch.map(cardCode).join(',')})`);
-      s.logs = addLog(s.logs, `The Star drew ${r.drawn.map(cardShortName).join(', ') || 'nothing'}${target && target.pouch.length ? ' and revealed ' + target.name + "'s Pouch" : ''}.`, 'gold', starParts.join(', '), { appendEffect: true });
-    } else if (id === 18) { // Moon: shuffle all Pouches together
-      const pool = [];
-      const counts = s.players.map(p => {
-        if (p.mods.pouchImmune) return 0;
-        const cnt = p.pouch.length;
-        pool.push(...p.pouch);
-        p.pouch = [];
-        return cnt;
-      });
-      const mixed = shuffle(pool);
-      const moonParts = [];
-      s.players.forEach((p, idx) => {
-        if (counts[idx] > 0) {
-          p.pouch = mixed.splice(0, counts[idx]);
-          moonParts.push(`${pCode(p.id)}: /~(${p.pouch.map(cardCode).join(',')})`);
-        }
-      });
-      s.logs = addLog(s.logs, `The Moon scrambled every unprotected Pouch across the table!`, 'chaos', moonParts.join(', ') || '/~', { appendEffect: true });
-    } else if (id === 19) { // Sun: draw 1 + tuck 1 extra to Pouch
-      const r = drawCardsFromDeck(s, 1);
-      s.deck = r.deck; s.grave = r.grave;
-      actor.hand.push(...r.drawn);
-      const sunParts = r.drawn.map(c => '+' + cardCode(c));
-      if (actor.pouch.length < 3 && actor.hand.length > 0) {
-        const tucked = actor.hand.pop();
-        actor.pouch.push(tucked);
-        sunParts.push('+/' + cardCode(tucked));
-      }
-      s.logs = addLog(s.logs, `The Sun blessed ${actor.name} with +1 Draw and an extra Pouch tuck!`, 'chaos', sunParts.join(', '), { appendEffect: true });
-    } else if (id === 20) { // Judgement: every opp returns 1 Pouch card to Hand
-      const judgeParts = [];
-      for (const o of others) {
-        if (o.pouch.length > 0 && !o.mods.pouchImmune) {
-          const rem = o.pouch.pop();
-          o.hand.push(rem);
-          judgeParts.push(`${pCode(o.id)}: -/${cardCode(rem)}>+${cardCode(rem)}`);
-        }
-      }
-      s.logs = addLog(s.logs, `Judgement returned 1 Bag card to every opponent's Hand!`, 'chaos', judgeParts.join(', ') || 'opps -/B>+H', { appendEffect: true });
-    } else if (id === 21) { // World: +3 trick boost
-      actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 3;
-      s.logs = addLog(s.logs, `The World granted ${actor.name} +3 trick dominance!`, 'chaos', '+3', { appendEffect: true });
-    }
+    const res = unifiedChaosEvent(s, {
+      actorId: playerId,
+      majorCard,
+      targetId: target ? target.id : null,
+      asTrick: !!opts.asTrick,
+      interactive: !!actor.isHuman,
+      enforceTiming: false
+    });
 
-    // Acting triggers for Chaos Event resolution
-    if (actor.pathwayId === 2 && (actor.seq === 5 || actor.seq === 4 || actor.seq === 1)) {
-      s.logs = markActed(actor, s.logs, 'Resolved a Major Arcana Chaos Event');
+    if (res.tokens && res.tokens.length > 0) {
+      s.logs = addLog(
+        s.logs,
+        `${pw?.arcana || 'Chaos'} resolved: ${res.tokens.join(', ')}`,
+        'chaos',
+        res.tokens.join(', '),
+        { appendEffect: true }
+      );
     }
-    if (actor.pathwayId === 12 && actor.seq === 1) {
-      s.logs = markActed(actor, s.logs, 'Resolved a Major Arcana Chaos Event');
+    if (s.pending) {
+      s.pendingInteraction = { type: 'UNIFIED_PENDING', pending: s.pending };
     }
-
-    // Grave Recycle Rule: take Major Arcana + top X cards of Grave -> bottom of Deck
-    const recycleCount = actor.mods.skipRecycle ? 0 : id;
-    const recycled = s.grave.splice(0, Math.min(recycleCount, s.grave.length));
-    // Spirit Guide (Death Seq 6) bonus check
-    for (const p of s.players) {
-      if (p.pathwayId === 13 && p.seq === 6 && recycled.length > 0) {
-        p.hand.push(recycled.shift());
-        s.logs = markActed(p, s.logs, 'Harvested a card during Major Arcana Grave Recycle');
-      }
-    }
-    s.deck.push(majorCard, ...recycled);
-    const recAll = [majorCard, ...recycled].map(cardCode).join(',');
-    s.logs = addLog(s.logs, `Recycled ${majorCard.roman}. ${majorCard.name} + ${recycled.length} Grave card(s) to bottom of Deck.`, 'muted', `g^>k_${boardState(recAll)}`, { appendEffect: true });
-
     return s;
   }
 
-  // Resolve a Sequence Ability (1/turn) for any of the 22 Pathways × 9 Sequences
+  // Resolve a Sequence Ability (1/turn) for ALL 22 Pathways × 9 Sequences = 198 unique tags via Unified Engine
   function executeSequenceAbility(state, playerId, targetOppId = null, overrideTag = null, copyDepth = 0, opts = {}) {
-    let s = {
-      ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })),
-      deck: [...state.deck],
-      grave: [...state.grave],
-      roundMods: { ...state.roundMods }
-    };
+    const s = toUnifiedState(state);
     const actor = s.players[playerId];
-    if (!overrideTag && (actor.abilityUsed || actor.seq === 0)) return s;
+    if (!actor || (!overrideTag && (actor.abilityUsed || actor.seq === 0))) return state;
 
     const pathway = PATHWAYS[actor.pathwayId];
-    const seqData = pathway.seqs[actor.seq];
-    if (!overrideTag && !seqData) return s;
-
-    if (!overrideTag) {
-      const isRecast = !!actor.actingDone && !actor._recastPrepaid;
-      if (actor._recastPrepaid) actor._recastPrepaid = false;
-      if (isRecast) {
-        if (actor.hand.length === 0) {
-          if (actor.isHuman) sfx.error();
-          s.logs = addLog(s.logs, `${actor.name} needs 1 Hand card to pay the Sanity Recast cost!`, 'danger');
-          return s;
-        }
-        const paidIdx = actor.isHuman ? actor.hand.length - 1 : pickDiscardCardIdx(actor.hand, actor.seq);
-        const paid = actor.hand.splice(paidIdx, 1)[0];
-        s.grave.unshift(paid);
-        s.logs = addLog(s.logs, `SANITY COST: ${actor.name} discarded ${cardShortName(paid)} to recast Seq ${actor.seq} ${seqData.name}.`, 'muted', `${pCode(playerId)}: -${cardCode(paid)} (sanity)`);
-      }
-      actor.abilityUsed = true;
-      actor.abilityCastsThisSeq = (actor.abilityCastsThisSeq || 0) + 1;
-      if (actor.isHuman) sfx.cardPlay();
-    }
+    const seqData = pathway?.seqs[actor.seq];
+    if (!overrideTag && !seqData) return state;
 
     const others = s.players.filter(p => p.id !== playerId && !p.skippedThisRound);
-    const target = (targetOppId !== null && s.players[targetOppId] && !s.players[targetOppId].skippedThisRound) ? s.players[targetOppId] : (others[0] || null);
+    const target = (targetOppId !== null && s.players[targetOppId] && !s.players[targetOppId].skippedThisRound)
+      ? s.players[targetOppId]
+      : (others[0] || null);
     const tag = overrideTag || seqData.tag;
 
-    const isTargetedAb = TARGETED_ABILITY_TAGS.has(tag);
+    const paySanity = !overrideTag && !!actor.actingDone && !actor._recastPrepaid;
+    if (actor._recastPrepaid) actor._recastPrepaid = false;
+    if (paySanity && actor.hand.length === 0) {
+      if (actor.isHuman) sfx.error();
+      s.logs = addLog(s.logs, `${actor.name} needs 1 Hand card to pay the Sanity Recast cost!`, 'danger');
+      return state;
+    }
+
     if (!overrideTag) {
-      const isCopy = tag === 'copy_ability' && target;
-      let abCode = abilityCastCode(actor, target, { copy: isCopy, targeted: !isCopy && isTargetedAb });
+      if (actor.isHuman) sfx.cardPlay();
+      const isCopy = COPY_ABILITY_TAGS.has(tag) && target;
+      let abCode = abilityCastCode(actor, target, { copy: isCopy, targeted: !isCopy && TARGETED_ABILITY_TAGS.has(tag) });
       if (opts.asInstant) {
-        // Interrupt form: ![#2: z3q9] or ![#2: z0q7=z8q8]
         const inner = abCode.replace(/^#\d+:\s*/, '');
         abCode = instantCastCode(actor, inner);
       }
       const abLabel = isCopy
         ? `${actor.name} copies ${target.name}'s Seq ${target.seq} ${PATHWAYS[target.pathwayId]?.seqs[target.seq]?.name || ''}!`
-        : `ABILITY: ${actor.name} uses Seq ${actor.seq} ${seqData.name}${opts.asInstant ? ' (Interrupt)' : ''}!`;
+        : `ABILITY: ${actor.name} ${actor.name === 'You' ? 'use' : 'uses'} Seq ${actor.seq} ${seqData.name}${opts.asInstant ? ' (Interrupt)' : ''}!`;
       s.logs = addLog(s.logs, abLabel, 'gold', abCode);
     }
 
-    const drawFor = (p, n) => {
-      const r = drawCardsFromDeck(s, n);
-      s.deck = r.deck; s.grave = r.grave;
-      p.hand.push(...r.drawn);
-      return r.drawn;
-    };
+    const res = unifiedSequenceAbility(s, {
+      actorId: playerId,
+      targetId: target ? target.id : null,
+      overrideTag,
+      copyDepth,
+      interactive: !!actor.isHuman,
+      paySanity
+    });
 
-    const selfDiscard = (p, count = 1, reason = '') => {
-      if (!p || p.hand.length === 0) return [];
-      const actual = Math.min(count, p.hand.length);
-      if (p.isHuman) {
-        s.pendingInteraction = {
-          type: 'CHOOSE_DISCARD',
-          count: actual,
-          destination: 'grave',
-          selectedUids: [],
-          appendEffect: true,
-          effectPrefix: '#1: ',
-          reason: reason || `Choose ${actual} Hand card(s) to discard for ${seqData.name}.`
-        };
-        p.lostCardThisRound = true;
-        return [];
-      }
-      const dropped = [];
-      for (let i = 0; i < actual && p.hand.length > 0; i++) {
-        const dIdx = pickDiscardCardIdx(p.hand, p.seq);
-        const dc = p.hand.splice(dIdx, 1)[0];
-        s.grave.unshift(dc);
-        dropped.push(dc);
-      }
-      if (dropped.length > 0) {
-        p.lostCardThisRound = true;
-        s.logs = addLog(s.logs, `${p.name} discarded ${dropped.map(cardShortName).join(', ')} for ${seqData.name}.`, 'muted', `${pCode(p.id)}: ${dropped.map(c => '-' + cardCode(c)).join(',')}`, { appendEffect: true });
-      }
-      return dropped;
-    };
-
-    const forceDiscard = (victim, count = 1, isRandom = false) => {
-      if (!victim || victim.mods.handImmune || s.roundMods.globalImmunity) return 0;
-      if (victim.isHuman && !isRandom) {
-        const maxAllowed = victim.mods.sunFloor ? Math.max(0, victim.hand.length - 3) : victim.hand.length;
-        const actual = Math.min(count, maxAllowed);
-        if (actual > 0) {
-          s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: actual, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: `${actor.name}'s ability forces you to discard ${actual} card(s).` };
-          victim.lostCardThisRound = true;
-          return actual;
-        }
-        if (victim.hand.length === 0) {
-          victim.skipNextTurn = true;
-          s.logs = addLog(s.logs, `${victim.name} has 0 cards and loses their next turn!`, 'danger', `${pCode(victim.id)}: MB()`, { appendEffect: true });
-        }
-        return 0;
-      }
-      let dropped = 0;
-      const droppedCards = [];
-      for (let i = 0; i < count; i++) {
-        if (victim.mods.sunFloor && victim.hand.length <= 3) break;
-        if (victim.hand.length === 0) {
-          victim.skipNextTurn = true;
-          s.logs = addLog(s.logs, `${victim.name} has 0 cards and loses their next turn!`, 'danger', `${pCode(victim.id)}: MB()`, { appendEffect: true });
-          break;
-        }
-        const idx = isRandom ? Math.floor(Math.random() * victim.hand.length) : pickDiscardCardIdx(victim.hand, victim.seq);
-        const dc = victim.hand.splice(idx, 1)[0];
-        s.grave.unshift(dc);
-        droppedCards.push(dc);
-        victim.lostCardThisRound = true;
-        dropped++;
-      }
-      if (droppedCards.length > 0) {
-        s.logs = addLog(s.logs, `${victim.name} discarded ${droppedCards.map(cardShortName).join(', ')}.`, 'danger', `${pCode(victim.id)}: ${droppedCards.map(c => '-' + cardCode(c)).join(',')}`, { appendEffect: true });
-      }
-      return dropped;
-    };
-
-    const destroyPouch = (victim, count = 1, ignoreTraps = false) => {
-      if (!victim || victim.mods.pouchImmune || s.roundMods.globalImmunity) return 0;
-      let hits = 0;
-      for (let i = 0; i < count && victim.pouch.length > 0; i++) {
-        const idx = Math.floor(Math.random() * victim.pouch.length);
-        const card = victim.pouch[idx];
-        if (!ignoreTraps && (card.rank === 11 || victim.mods.despairTraps)) {
-          victim.pouch.splice(idx, 1);
-          s.grave.unshift(card);
-          if (actor.pouch.length > 0) victim.hand.push(actor.pouch.pop());
-          else if (actor.hand.length > 0) victim.hand.push(actor.hand.pop());
-          s.logs = addLog(s.logs, `TRAP! ${victim.name}'s ${cardShortName(card)} stole a card from ${actor.name}!`, 'danger');
-          if (victim.pathwayId === 3 && victim.seq === 4) s.logs = markActed(victim, s.logs, 'Triggered a Page Trap');
-          if (victim.pathwayId === 0 && victim.seq === 4) s.logs = markActed(victim, s.logs, 'Triggered a Bizarro Trap');
-          continue;
-        }
-        victim.pouch.splice(idx, 1);
-        s.grave.unshift(card);
-        victim.pouchLostThisRound = true;
-        hits++;
-      }
-      return hits;
-    };
-
-    // Execute by tag
-    const _tvBeforeActor = {
-      tb: actor.mods.trickBonus || 0,
-      wcb: actor.mods.wandCupBonus || 0,
-      sb: actor.mods.sunBoost || 0,
-      jb: !!actor.mods.jackpotBoost
-    };
-    const _tvBeforeOpps = others.map(o => ({
-      id: o.id,
-      tp: o.mods.trickPenalty || 0,
-      ntp: o.mods.nonTrumpPenalty || 0
-    }));
-
-    switch (tag) {
-      case 'peek_deck_2': {
-        if (s.deck.length >= 2) {
-          if (actor.isHuman) {
-            s.pendingInteraction = {
-              type: 'DECK_REORDER',
-              title: 'Seer Divination — Reorder Top 2 Deck Cards',
-              cards: s.deck.slice(0, 2),
-              count: 2
-            };
-            s.logs = addLog(s.logs, `Seer peeks at the top 2 cards of the Deck...`, 'info');
-          } else {
-            const beforeCodes = s.deck.slice(0, 2).map(cardCode).join(',');
-            const top2 = s.deck.splice(0, 2);
-            top2.sort((a, b) => (b.rank || 10) - (a.rank || 10));
-            s.deck = [...top2, ...s.deck];
-            const afterCodes = top2.map(cardCode).join(',');
-            const code = beforeCodes !== afterCodes
-              ? `k^${boardState(`${beforeCodes}>${afterCodes}`)}`
-              : `k^: V(${afterCodes})`;
-            s.logs = addLog(s.logs, `Seer reordered top 2 Deck cards to: ${top2.map(cardShortName).join(', ')}.`, 'info', code, { appendEffect: true });
-          }
-        }
-        break;
-      }
-      case 'clown_shield': {
-        // Paper Figurine: optional Sword interrupt (Hand↔Bag swap), like Knight — not auto-immune
-        actor.mods.clownFigurine = true;
-        break;
-      }
-      case 'pouch_immune_draw': {
-        actor.mods.pouchImmune = true;
-        drawFor(actor, 1);
-        break;
-      }
-      case 'illusion_boost': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 3;
-        actor.mods.countsAsTrump = true;
-        break;
-      }
-      case 'copy_ability': {
-        if (target) {
-          const oppSeq = PATHWAYS[target.pathwayId].seqs[target.seq];
-          if (actor.pathwayId === 6 && actor.seq === 5) target.abilityUsed = true;
-          s.logs = markActed(actor, s.logs, `Copied ${oppSeq?.name}`);
-          if (oppSeq && oppSeq.tag !== 'copy_ability' && copyDepth < 1) {
-            const activeOpps = s.players.filter(o => o.id !== playerId && !o.skippedThisRound);
-            if (actor.isHuman && TARGETED_ABILITY_TAGS.has(oppSeq.tag) && activeOpps.length > 1) {
-              s.pendingInteraction = { type: 'TARGET_COPIED_ABILITY', copiedTag: oppSeq.tag, copiedName: oppSeq.name };
-              return s;
-            }
-            return executeSequenceAbility(s, playerId, target.id, oppSeq.tag, copyDepth + 1);
-          } else {
-            actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
-          }
-        }
-        break;
-      }
-      case 'marionette': {
-        if (target) {
-          forceDiscard(target, 1);
-          target.mods.trickPenalty = (target.mods.trickPenalty || 0) + 2;
-          s.logs = markActed(actor, s.logs, `Controlled ${target.name} as a Marionette`);
-        }
-        break;
-      }
-      case 'grave_to_pouch_trap': {
-        if (s.grave.length > 0 && actor.pouch.length < 4) {
-          actor.pouch.push(s.grave.shift());
-          actor.mods.despairTraps = true;
-        }
-        break;
-      }
-      case 'scholar_proj': {
-        const idx = s.grave.findIndex(c => c.type === 'minor');
-        if (idx !== -1) actor.hand.push(s.grave.splice(idx, 1)[0]);
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        break;
-      }
-      case 'swap_trump_deck': {
-        const r = drawCardsFromDeck(s, 1);
-        s.deck = r.deck; s.grave = r.grave;
-        if (r.drawn[0]) {
-          if (s.trumpCard) s.deck.push(s.trumpCard);
-          s.trumpCard = r.drawn[0];
-          s.roundMods.trumpChanged = true;
-          s.logs = addLog(s.logs, `New Trump Card: ${cardShortName(s.trumpCard)}!`, 'gold', `(T=${cardCode(s.trumpCard)})`);
-        }
-        break;
-      }
-      case 'grafting': {
-        drawFor(actor, 2);
-        actor.mods.handImmune = true;
-        actor.mods.pouchImmune = true;
-        break;
-      }
-      case 'swap_hand_trump': {
-        const minors = actor.hand.filter(c => c.type === 'minor');
-        if (minors.length > 0 && s.trumpCard) {
-          if (actor.isHuman) {
-            s.pendingInteraction = {
-              type: 'HAND_SWAP_TRUMP',
-              title: 'Apprentice (Door Opening) — Choose a Hand Card to Swap with Trump',
-              cards: minors,
-              markAct: true
-            };
-          } else {
-            const m = minors[0];
-            actor.hand = actor.hand.filter(c => c.uid !== m.uid);
-            actor.hand.push(s.trumpCard);
-            s.trumpCard = m;
-            s.roundMods.trumpChanged = true;
-            s.logs = markActed(actor, s.logs, 'Swapped with the Trump Card');
-          }
-        }
-        break;
-      }
-      case 'cycle_2_1': {
-        const drawn = drawFor(actor, 2);
-        if (drawn.length > 0) s.logs = addLog(s.logs, `${actor.name} drew ${drawn.map(cardShortName).join(', ')}.`, 'emerald', drawn.map(c => '+' + cardCode(c)).join(','), { appendEffect: true });
-        selfDiscard(actor, 1, `${seqData.name}: Choose 1 Hand card to discard.`);
-        if (actor.pathwayId === 1 || actor.pathwayId === 12 || actor.pathwayId === 5) {
-          s.logs = markActed(actor, s.logs, 'Cycled cards via ability');
-        }
-        break;
-      }
-      case 'astrologer': {
-        if (actor.isHuman && s.deck.length >= 1) {
-          s.pendingInteraction = {
-            type: 'DECK_TOP_OR_BOTTOM',
-            title: 'Astrologer — Keep on Top or Send to Bottom?',
-            card: s.deck[0]
-          };
-          s.logs = markActed(actor, s.logs, 'Divined the Deck');
-        } else {
-          drawFor(actor, 1);
-          s.logs = markActed(actor, s.logs, 'Divined the Deck');
-        }
-        break;
-      }
-      case 'scribe_grave': {
-        const topG = s.grave.find(c => c.type === 'minor');
-        if (topG) {
-          if (topG.suit === 'pentacles') drawFor(actor, 1);
-          else if (topG.suit === 'cups' && s.grave.length > 0) actor.hand.push(s.grave.shift());
-          else if (topG.suit === 'wands' && target) forceDiscard(target, 1);
-          else if (topG.suit === 'swords' && target) destroyPouch(target, 1);
-          s.logs = markActed(actor, s.logs, `Copied ${SUIT_META[topG.suit].name} action from Grave`);
-        } else {
-          drawFor(actor, 1);
-        }
-        break;
-      }
-      case 'blink_immune': {
-        actor.mods.handImmune = true;
-        actor.mods.pouchImmune = true;
-        drawFor(actor, 1);
-        break;
-      }
-      case 'swap_trump_grave': {
-        const idx = s.grave.findIndex(c => c.type === 'minor');
-        if (idx !== -1 && s.trumpCard) {
-          const gCard = s.grave.splice(idx, 1)[0];
-          s.grave.unshift(s.trumpCard);
-          s.trumpCard = gCard;
-          s.roundMods.trumpChanged = true;
-          s.logs = addLog(s.logs, `Wanderer swapped Trump to ${cardShortName(gCard)}!`, 'gold', `(T=${cardCode(gCard)})`);
-        }
-        break;
-      }
-      case 'grave_best_to_hand': {
-        const minors = s.grave.filter(c => c.type === 'minor').sort((a, b) => b.rank - a.rank);
-        if (minors[0]) {
-          s.grave = s.grave.filter(c => c.uid !== minors[0].uid);
-          actor.hand.push(minors[0]);
-          s.logs = markActed(actor, s.logs, `Replicated ${cardShortName(minors[0])} from Grave`);
-        }
-        break;
-      }
-      case 'spatial_lock': {
-        s.roundMods.spatialLock = true;
-        s.logs = addLog(s.logs, `Spatial Lock / Punishment active: Knights, Queens & 10-overrides disabled this round!`, 'gold');
-        if (actor.pathwayId === 20 && actor.seq === 5) s.logs = markActed(actor, s.logs, 'Enforced Punishment');
-        break;
-      }
-      case 'mystery_pryer_swap': {
-        if (s.deck.length > 0 && s.grave.length > 0) {
-          const topD = s.deck[0], botG = s.grave[s.grave.length - 1];
-          const usefulG = botG.type === 'minor' && (botG.rank === 10 || botG.rank <= actor.seq);
-          const usefulD = topD.type === 'minor' && (topD.rank === 10 || topD.rank <= actor.seq);
-          if (usefulG && !usefulD) {
-            s.deck[0] = botG;
-            s.grave[s.grave.length - 1] = topD;
-            s.logs = addLog(s.logs, `Mystery Pryer swapped Deck top (${cardShortName(topD)}) with Grave bottom (${cardShortName(botG)})!`, 'info', `k^${cardCode(topD)}↔g_${cardCode(botG)}`, { appendEffect: true });
-          } else {
-            s.logs = addLog(s.logs, `Mystery Pryer peeked at Deck top (${cardShortName(topD)}) and kept it.`, 'info', `k^: V(${cardCode(topD)})`, { appendEffect: true });
-          }
-        }
-        s.logs = markActed(actor, s.logs, 'Peeked at hidden Deck/Grave card');
-        break;
-      }
-      case 'grave_peek_take': {
-        const top3 = s.grave.slice(0, 3);
-        if (actor.isHuman && top3.length > 0) {
-          s.pendingInteraction = {
-            type: 'GRAVE_PICK',
-            title: 'Choose 1 Card from Top 3 of the Grave',
-            cards: top3
-          };
-        } else if (top3.length > 0) {
-          actor.hand.push(s.grave.shift());
-          s.logs = markActed(actor, s.logs, 'Retrieved a card from the Grave');
-        } else {
-          drawFor(actor, 1);
-        }
-        break;
-      }
-      case 'wand_cup_boost': {
-        actor.mods.wandCupBonus = 2;
-        break;
-      }
-      case 'warlock_cast': {
-        const drawn = drawFor(actor, 1);
-        if (drawn.length > 0) s.logs = addLog(s.logs, `Warlock drew ${drawn.map(cardShortName).join(', ')}.`, 'emerald', drawn.map(c => '+' + cardCode(c)).join(','), { appendEffect: true });
-        selfDiscard(actor, 1, 'Warlock: Choose 1 Hand card to discard.');
-        if (target) destroyPouch(target, 1);
-        s.logs = markActed(actor, s.logs, 'Cast dual Warlock spells');
-        break;
-      }
-      case 'scroll_charge': {
-        drawFor(actor, 1);
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
-        s.logs = markActed(actor, s.logs, 'Activated Spell Scroll');
-        break;
-      }
-      case 'find_major': {
-        const idx = s.deck.slice(0, 4).findIndex(c => c.type === 'major');
-        if (idx !== -1) {
-          actor.hand.push(s.deck.splice(idx, 1)[0]);
-          s.logs = markActed(actor, s.logs, 'Drew a Major Arcana from the Stars');
-        } else {
-          drawFor(actor, 1);
-        }
-        break;
-      }
-      case 'mystic_fairytale': {
-        actor.mods.skipRecycle = true;
-        drawFor(actor, 1);
-        break;
-      }
-      case 'clairvoyant': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        actor.mods.peekedOpp = true;
-        if (actor.isHuman && target && target.hand[0]) {
-          s.logs = addLog(s.logs, `Clairvoyant reveals ${target.name} holds ${cardShortName(target.hand[0])}.`, 'info', `${pCode(target.id)}: V(${cardCode(target.hand[0])})`, { appendEffect: true });
-        }
-        break;
-      }
-      case 'hand_swap_opp': {
-        if (actor.hand.length > 0 && target && target.hand.length > 0) {
-          const aIdx = Math.floor(Math.random() * actor.hand.length);
-          const tIdx = Math.floor(Math.random() * target.hand.length);
-          const tmp = actor.hand[aIdx];
-          actor.hand[aIdx] = target.hand[tIdx];
-          target.hand[tIdx] = tmp;
-          s.logs = markActed(actor, s.logs, `Swapped a Hand card with ${target.name}`);
-        }
-        break;
-      }
-      case 'grave_major_to_hand': {
-        const idx = s.grave.findIndex(c => c.type === 'major');
-        if (idx !== -1) {
-          const maj = s.grave.splice(idx, 1)[0];
-          actor.hand.push(maj);
-          s.logs = addLog(s.logs, `${actor.name} pulled ${cardShortName(maj)} from the Grave!`, 'chaos', `+${cardCode(maj)}g`, { appendEffect: true });
-        } else {
-          const drawn = drawFor(actor, 2);
-          if (drawn.length > 0) s.logs = addLog(s.logs, `No Major Arcana in Grave — ${actor.name} drew ${drawn.map(cardShortName).join(', ')}.`, 'emerald', drawn.map(c => '+' + cardCode(c)).join(','), { appendEffect: true });
-        }
-        selfDiscard(actor, 1, `${seqData.name}: Choose 1 Hand card to discard.`);
-        break;
-      }
-      case 'assassin_ambush': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        actor.mods.assassinSwordDraw = true;
-        break;
-      }
-      case 'instigator_redirect': {
-        actor.mods.redirectNext = true;
-        break;
-      }
-      case 'witch_burn': {
-        if (target) {
-          if (destroyPouch(target, 1) > 0) {
-            drawFor(actor, 1);
-            s.logs = markActed(actor, s.logs, 'Burned an opponent Pouch card & drew 1');
-          }
-        }
-        break;
-      }
-      case 'pleasure_gift': {
-        if (target && target.hand.length > 0) {
-          const giveIdx = pickDiscardCardIdx(target.hand, target.seq);
-          const gifted = target.hand.splice(giveIdx, 1)[0];
-          actor.hand.push(gifted);
-          s.logs = addLog(s.logs, `PLEASURE! ${target.name} gave ${cardShortName(gifted)} to ${actor.name}.`, 'emerald');
-          s.logs = markActed(actor, s.logs, `Charmed ${target.name}`);
-        }
-        break;
-      }
-      case 'plague_aoe': {
-        let total = 0;
-        for (const o of others) if (o.hand.length >= 3) total += forceDiscard(o, 1);
-        if (total > 0 && s.grave.length > 0) {
-          const taken = s.grave.shift();
-          actor.hand.push(taken);
-          s.logs = addLog(s.logs, `Plague claimed ${cardShortName(taken)} into ${actor.name}'s Hand!`, 'emerald');
-        }
-        s.logs = markActed(actor, s.logs, 'Unleashed Plague');
-        break;
-      }
-      case 'despair_traps': {
-        actor.mods.despairTraps = true;
-        if (actor.pouch.length >= 2) s.logs = markActed(actor, s.logs, 'Filled Pouch with 2+ Mirror Traps');
-        break;
-      }
-      case 'pouch_swap_grave': {
-        if (actor.pouch.length > 0 && s.grave.length > 0) {
-          const pCard = actor.pouch.pop();
-          actor.pouch.push(s.grave.shift());
-          s.grave.unshift(pCard);
-          s.logs = markActed(actor, s.logs, 'Refreshed Pouch via Grave');
-        }
-        break;
-      }
-      case 'catastrophe_aoe': {
-        let victims = 0;
-        for (const o of others) {
-          if (o.pouch.length > 0) { if (destroyPouch(o, 1) > 0) victims++; }
-          else if (forceDiscard(o, 2) > 0) victims++;
-        }
-        if (victims >= 1) s.logs = markActed(actor, s.logs, 'Unleashed Catastrophe');
-        break;
-      }
-      case 'apocalypse_mode': {
-        s.roundMods.apocalypse = true;
-        s.roundMods.spatialLock = true;
-        break;
-      }
-      case 'math_plus_minus_1': {
-        actor.mods.mathLeeway = Math.max(actor.mods.mathLeeway || 0, 1);
-        actor.mods.lawyerKeepOne = true;
-        break;
-      }
-      case 'math_plus_minus_2': {
-        actor.mods.mathLeeway = Math.max(actor.mods.mathLeeway || 0, 2);
-        drawFor(actor, 1);
-        if (actor.pathwayId === 12 || actor.pathwayId === 21) s.logs = markActed(actor, s.logs, 'Altered Ascension Math');
-        break;
-      }
-      case 'unblockable_next': {
-        actor.mods.unblockable = true;
-        break;
-      }
-      case 'bribe_opp': {
-        if (actor.hand.length > 0 && target) {
-          target.hand.push(actor.hand.pop());
-          actor.mods.handImmune = true;
-          actor.mods.pouchImmune = true;
-          drawFor(actor, 2);
-          s.logs = markActed(actor, s.logs, `Bribed ${target.name} (+2 Draw)`);
-        }
-        break;
-      }
-      case 'invert_trick': {
-        s.roundMods.invertTrick = true;
-        actor.mods.baronPouch = true;
-        s.logs = addLog(s.logs, `Baron of Corruption inverted trick rankings & will claim a trick card into Pouch!`, 'gold', 'inv', { appendEffect: true });
-        break;
-      }
-      case 'disorder_pass': {
-        const passed = others.map(o => (o.hand.length > 0 ? o.hand.pop() : null));
-        others.forEach((o, idx) => {
-          const dest = s.players[(o.id + 1) % s.players.length];
-          if (passed[idx] && dest) dest.hand.push(passed[idx]);
-        });
-        s.logs = markActed(actor, s.logs, 'Triggered Disorder (opponents passed 1 card left)');
-        break;
-      }
-      case 'double_suit': {
-        actor.mods.doubleSuit = true;
-        break;
-      }
-      case 'weaken_opp': {
-        if (target) target.mods.trickPenalty = (target.mods.trickPenalty || 0) + 3;
-        actor.mods.weakenedOpp = true;
-        break;
-      }
-      case 'draw_2': {
-        drawFor(actor, 2);
-        s.logs = markActed(actor, s.logs, 'Drew bonus cards');
-        break;
-      }
-      case 'abolish_trump': {
-        s.roundMods.abolishTrump = true;
-        if (actor.pathwayId === 20) drawFor(actor, 1);
-        s.logs = addLog(s.logs, `Trump Suit and 10-overrides abolished for this trick!`, 'gold', 'noT', { appendEffect: true });
-        break;
-      }
-      case 'trick_plus_1': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
-        if (actor.pathwayId === 5 && actor.seq === 9) actor.mods.sailorLeadDraw = true;
-        break;
-      }
-      case 'trick_plus_2': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        break;
-      }
-      case 'fury_boost': {
-        selfDiscard(actor, 1, `${seqData.name}: Choose 1 Hand card to discard for +3 Trick Value.`);
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 3;
-        actor.mods.folkWinDraw = true;
-        break;
-      }
-      case 'siren_song': {
-        let hits = 0;
-        for (const o of others) if (o.hand.length > actor.hand.length) hits += forceDiscard(o, 1);
-        if (hits > 0) s.logs = markActed(actor, s.logs, 'Drained rival Hands');
-        break;
-      }
-      case 'tsunami_aoe': {
-        let hits = 0;
-        for (const o of others) { if (destroyPouch(o, 1) > 0) { hits++; drawFor(actor, 1); } }
-        if (hits > 0) s.logs = markActed(actor, s.logs, `Smashed ${hits} Pouch(es) & drew ${hits}`);
-        break;
-      }
-      case 'replace_trump_draw': {
-        const r = drawCardsFromDeck(s, 1);
-        s.deck = r.deck; s.grave = r.grave;
-        if (r.drawn[0]) {
-          if (s.trumpCard) s.grave.unshift(s.trumpCard);
-          s.trumpCard = r.drawn[0];
-          s.roundMods.trumpChanged = true;
-        }
-        drawFor(actor, 1);
-        s.logs = markActed(actor, s.logs, 'Replaced the Trump Card');
-        break;
-      }
-      case 'thunderclap': {
-        for (const o of others) o.mods.nonTrumpPenalty = (o.mods.nonTrumpPenalty || 0) + 3;
-        s.logs = addLog(s.logs, `Thunderclap! Opponents' non-Trump cards suffer -3 trick value (min 1)!`, 'gold');
-        break;
-      }
-      case 'wrath_sea': {
-        for (const o of others) forceDiscard(o, o.hand.length > 2 ? 2 : 1);
-        break;
-      }
-      case 'pouch_swap_deck': {
-        if (actor.pouch.length > 0) {
-          const r = drawCardsFromDeck(s, 1);
-          s.deck = r.deck; s.grave = r.grave;
-          if (r.drawn[0]) {
-            s.deck.push(actor.pouch.pop());
-            actor.pouch.push(r.drawn[0]);
-            s.logs = markActed(actor, s.logs, 'Swapped Pouch card with Deck');
-          }
-        }
-        break;
-      }
-      case 'steal_pouch_safe': {
-        if (target && target.pouch.length > 0 && !target.mods.pouchImmune) {
-          const idx = Math.floor(Math.random() * target.pouch.length);
-          const stolen = target.pouch.splice(idx, 1)[0];
-          actor.hand.push(stolen);
-          target.pouchLostThisRound = true;
-          s.logs = addLog(s.logs, `${actor.name} stole ${cardShortName(stolen)} from ${target.name}'s Pouch!`, 'gold', `${pCode(target.id)}: -/${cardCode(stolen)}s`, { appendEffect: true });
-          s.logs = markActed(actor, s.logs, `Stole a Pouch card from ${target.name}`);
-        }
-        break;
-      }
-      case 'swap_best_hand': {
-        if (target && target.hand.length > 0 && actor.hand.length > 0) {
-          target.hand.sort((a, b) => (b.rank || 10) - (a.rank || 10));
-          actor.hand.sort((a, b) => (a.rank || 1) - (b.rank || 1));
-          const stolen = target.hand.shift();
-          const given = actor.hand.shift();
-          actor.hand.push(stolen);
-          target.hand.push(given);
-          s.logs = addLog(s.logs, `${actor.name} swapped ${cardShortName(given)} for ${target.name}'s ${cardShortName(stolen)}!`, 'gold', `${pCode(target.id)}: -${cardCode(stolen)}s, +${cardCode(given)}`, { appendEffect: true });
-        }
-        break;
-      }
-      case 'hijack_trump': {
-        if (s.trumpCard && actor.hand.length > 0) {
-          const dropIdx = actor.isHuman ? actor.hand.length - 1 : pickDiscardCardIdx(actor.hand, actor.seq);
-          const swapOut = actor.hand.splice(dropIdx, 1)[0];
-          actor.hand.push(s.trumpCard);
-          s.trumpCard = swapOut;
-          s.logs = markActed(actor, s.logs, 'Swapped Hand card with center Trump Card');
-        }
-        break;
-      }
-      case 'steal_time': {
-        if (target) {
-          if (actor.isHuman) {
-            s.pendingInteraction = { type: 'WORM_CHOICE', targetId: target.id };
-          } else {
-            if (target.seq <= actor.seq || target.hand.length <= 2) {
-              target.skipNextTurn = true;
-              s.logs = addLog(s.logs, `Worm of Time forced ${target.name} to skip their next turn!`, 'danger', `${pCode(target.id)}x`, { appendEffect: true });
-            } else {
-              forceDiscard(target, 1);
-              s.logs = addLog(s.logs, `Worm of Time forced ${target.name} to discard 1 card!`, 'danger');
-            }
-            s.logs = markActed(actor, s.logs, 'Stole Time');
-          }
-        }
-        break;
-      }
-      case 'hunter_track': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
-        if (actor.isHuman && target && target.pouch.length > 0) {
-          s.logs = addLog(s.logs, `Hunter tracked ${target.name}'s Pouch: ${cardShortName(target.pouch[0])}`, 'info', `${pCode(target.id)}: /V(${cardCode(target.pouch[0])})`, { appendEffect: true });
-        }
-        break;
-      }
-      case 'taunt_discard': {
-        if (target) forceDiscard(target, 1);
-        actor.mods.handImmune = true;
-        s.logs = markActed(actor, s.logs, 'Provoked an opponent');
-        break;
-      }
-      case 'pyro_aoe': {
-        selfDiscard(actor, 1, 'Pyromaniac: Choose 1 Hand card to discard to scorch 2 opponents.');
-        let cnt = 0;
-        for (const o of others.slice(0, 2)) if (forceDiscard(o, 1) > 0) cnt++;
-        if (cnt >= 1) s.logs = markActed(actor, s.logs, 'Scorched opponents with Pyromaniac');
-        break;
-      }
-      case 'conspirator_dual': {
-        if (others[0]) destroyPouch(others[0], 1);
-        if (others[1]) forceDiscard(others[1], 1);
-        s.logs = markActed(actor, s.logs, 'Hit multiple opponents with Conspirator');
-        break;
-      }
-      case 'reaper_strike': {
-        if (target) {
-          destroyPouch(target, 1);
-          if (target.hand.length > 0) actor.hand.push(target.hand.pop());
-          s.logs = markActed(actor, s.logs, 'Executed Fatal Strike');
-        }
-        break;
-      }
-      case 'face_can_win': {
-        actor.mods.faceCanWin = true;
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        break;
-      }
-      case 'declare_war': {
-        s.roundMods.warDeclared = true;
-        s.logs = addLog(s.logs, `War Bishop declared WAR! Trick losers discard 1 Hand card!`, 'danger', 'WAR', { appendEffect: true });
-        break;
-      }
-      case 'weather_swords': {
-        s.roundMods.weatherSwords = true;
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        s.logs = addLog(s.logs, `Weather Warlock turned Trump Suit into SWORDS!`, 'gold', 'T=S', { appendEffect: true });
-        break;
-      }
-      case 'conqueror_lock': {
-        s.roundMods.spatialLock = true;
-        if (target) {
-          target.abilityUsed = true;
-          forceDiscard(target, 1);
-        }
-        break;
-      }
-      case 'warrior_mastery': {
-        actor.mods.warriorTakeWinner = true;
-        s.logs = addLog(s.logs, `${actor.name} readied Combat Mastery (if trick lost, claims winning card)!`, 'info');
-        break;
-      }
-      case 'dawn_paladin': {
-        actor.mods.dawnPaladin = true;
-        actor.mods.pouchImmune = true;
-        s.logs = addLog(s.logs, `Armor of Light! Any Sword attacking ${actor.name}'s Pouch will enter it instead!`, 'emerald');
-        break;
-      }
-      case 'counter_shield': {
-        actor.mods.handImmune = true;
-        actor.mods.pouchImmune = true;
-        actor.mods.counterPunch = true;
-        break;
-      }
-      case 'demon_hunter_strike': {
-        if (target && destroyPouch(target, 1, true) > 0) {
-          s.logs = markActed(actor, s.logs, 'Destroyed an opponent Pouch card');
-        }
-        break;
-      }
-      case 'grave_defense_pull': {
-        const idx = s.grave.findIndex(c => c.rank === 12 || c.rank === 13);
-        if (idx !== -1) actor.hand.push(s.grave.splice(idx, 1)[0]);
-        else drawFor(actor, 2);
-        break;
-      }
-      case 'glory_aura': {
-        for (const o of others) o.mods.trickPenalty = (o.mods.trickPenalty || 0) + 2;
-        break;
-      }
-      case 'hand_of_god': {
-        if (target) destroyPouch(target, 1, true);
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        s.roundMods.forbidSuit = null;
-        s.roundMods.forbidOwner = null;
-        break;
-      }
-      case 'reader_scry': {
-        if (s.deck.length > 0) {
-          if (actor.isHuman) {
-            s.pendingInteraction = { type: 'DECK_TOP_OR_BOTTOM', card: s.deck[0], title: 'Reader — Keep on Top or Send to Bottom' };
-          } else if (s.deck.length > 1) {
-            const top = s.deck[0];
-            if (!(top.type === 'minor' && (top.rank === 10 || top.rank <= actor.seq))) s.deck.push(s.deck.shift());
-          }
-          s.logs = markActed(actor, s.logs, 'Used Reader Speed Read');
-        }
-        break;
-      }
-      case 'student_deduce': {
-        const r = drawCardsFromDeck(s, 1);
-        s.deck = r.deck; s.grave = r.grave;
-        const topCard = r.drawn[0] || null;
-        const oppIdx = (target && target.hand.length > 0) ? Math.floor(Math.random() * target.hand.length) : -1;
-        const oppCard = oppIdx !== -1 ? target.hand.splice(oppIdx, 1)[0] : null;
-        if (topCard && oppCard) {
-          if (actor.isHuman) {
-            s.pendingInteraction = { type: 'STUDENT_PICK', oppId: target.id, oppName: target.name, oppCard, topCard };
-          } else {
-            const val = (c) => c.type === 'major' ? 7 : (c.rank === 10 ? 22 : c.rank === actor.seq ? 20 : c.rank <= actor.seq ? 12 : c.rank);
-            if (val(oppCard) >= val(topCard)) { actor.hand.push(oppCard); target.hand.push(topCard); }
-            else { actor.hand.push(topCard); target.hand.push(oppCard); }
-          }
-          s.logs = markActed(actor, s.logs, 'Deduced & split cards with opponent');
-        } else if (topCard) { actor.hand.push(topCard); s.logs = markActed(actor, s.logs, 'Deduced top Deck card'); }
-        else if (oppCard) { actor.hand.push(oppCard); s.logs = markActed(actor, s.logs, 'Deduced opponent card'); }
-        break;
-      }
-      case 'mysticism_cycle': {
-        drawFor(actor, 2);
-        if (actor.hand.length > 0) {
-          const dropIdx = pickDiscardCardIdx(actor.hand, actor.seq);
-          const putBack = actor.hand.splice(dropIdx, 1)[0];
-          s.deck.push(putBack);
-          s.logs = addLog(s.logs, `Spell Analysis drew 2 and placed ${cardShortName(putBack)} on the bottom of the Deck.`, 'info', `${cardCode(putBack)}>k_`, { appendEffect: true });
-        }
-        s.logs = markActed(actor, s.logs, 'Completed Spell Analysis');
-        break;
-      }
-      case 'telepathist_reveal': {
-        if (target && target.hand.length > 0) {
-          const tSuit = getCardSuit(s.trumpCard);
-          const pool = [...target.hand];
-          const revealed = [];
-          let matches = 0;
-          for (let k = 0; k < Math.min(2, pool.length); k++) {
-            const rIdx = Math.floor(Math.random() * pool.length);
-            const rev = pool.splice(rIdx, 1)[0];
-            revealed.push(rev);
-            if (tSuit && getCardSuit(rev) === tSuit) matches++;
-          }
-          if (matches > 0) drawFor(actor, matches);
-          if (actor.isHuman) s.logs = addLog(s.logs, `Read Mind revealed ${revealed.map(cardShortName).join(', ')} — drew ${matches} matching Trump Suit!`, 'info');
-          s.logs = markActed(actor, s.logs, 'Read opponent mind');
-        }
-        break;
-      }
-      case 'draw_1_peek': {
-        // Archaeologist Excavate: look at bottom 3 of Deck, draw 1 of them into Hand
-        const n = Math.min(3, s.deck.length);
-        if (n > 0) {
-          const bottom = s.deck.splice(s.deck.length - n, n);
-          if (actor.isHuman) {
-            s.pendingInteraction = {
-              type: 'CHOOSE_FROM_CARDS',
-              title: 'Archaeologist Excavate — Choose 1 of the bottom 3 Deck cards',
-              cards: bottom,
-              destination: 'hand',
-              remainderZone: 'deck_bottom',
-              appendEffect: true
-            };
-            s.logs = addLog(s.logs, `Archaeologist excavates the bottom ${n} Deck cards...`, 'info', `k_: V(${bottom.map(cardCode).join(',')})`, { appendEffect: true });
-          } else {
-            bottom.sort((a, b) => (b.rank || 10) - (a.rank || 10));
-            const pick = bottom.shift();
-            actor.hand.push(pick);
-            s.deck.push(...bottom);
-            s.logs = addLog(
-              s.logs,
-              `Archaeologist excavated ${cardShortName(pick)} from the bottom of the Deck.`,
-              'emerald',
-              `k_: V(${[pick, ...bottom].map(cardCode).join(',')}), +${cardCode(pick)}`,
-              { appendEffect: true }
-            );
-            s.logs = markActed(actor, s.logs, 'Excavated a card from the Deck');
-          }
-        } else {
-          drawFor(actor, 1);
-          s.logs = markActed(actor, s.logs, 'Analyzed & drew from Deck');
-        }
-        break;
-      }
-      case 'deduce_reveal': {
-        drawFor(actor, 1);
-        if (actor.isHuman && target && target.hand.length > 0) {
-          s.logs = addLog(s.logs, `Revealed ${target.name}'s Hand: ${target.hand.slice(0, 3).map(cardShortName).join(', ')}`, 'info', `${pCode(target.id)}: V(${target.hand.slice(0, 3).map(cardCode).join(',')})`, { appendEffect: true });
-        }
-        s.logs = markActed(actor, s.logs, 'Revealed opponent Hand cards');
-        break;
-      }
-      case 'prophet_foresight': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        if (actor.isHuman && s.deck[0]) s.logs = addLog(s.logs, `Prophet foresees: ${cardShortName(s.deck[0])}`, 'info', `k^: V(${cardCode(s.deck[0])})`, { appendEffect: true });
-        break;
-      }
-      case 'steal_trump_hand': {
-        if (target && target.hand.length > 0) {
-          const tSuit = getCardSuit(s.trumpCard);
-          let idx = tSuit ? target.hand.findIndex(c => getCardSuit(c) === tSuit) : -1;
-          const stoleTrump = idx !== -1;
-          if (idx === -1) idx = 0;
-          actor.hand.push(target.hand.splice(idx, 1)[0]);
-          if (stoleTrump || actor.pathwayId !== 9) s.logs = markActed(actor, s.logs, `Stole a ${stoleTrump ? 'Trump-suited ' : ''}card from ${target.name}'s Hand`);
-        }
-        break;
-      }
-      case 'author_coincidence': {
-        drawFor(actor, 2);
-        const maxPA = actor.mods.maxPouch || 3;
-        if (!actor.isHuman && actor.pouch.length < maxPA && actor.hand.length > 2) {
-          const tIdx = actor.hand.findIndex(c => c.type === 'minor' && (c.rank === 10 || c.rank <= actor.seq));
-          if (tIdx !== -1) actor.pouch.push(actor.hand.splice(tIdx, 1)[0]);
-        }
-        if (actor.hand.length >= 5 || actor.pouch.length >= 3) s.logs = markActed(actor, s.logs, 'Wrote Coincidence (5+ Hand or 3 Pouch)');
-        break;
-      }
-      case 'omniscient_eye': {
-        drawFor(actor, 2);
-        const maxPO = actor.mods.maxPouch || 3;
-        if (actor.pouch.length < maxPO && actor.hand.length > 0) {
-          actor.pouch.push(actor.hand.pop());
-          actor.mods.addedDeckToPouch = true;
-        }
-        break;
-      }
-      case 'robot_pair': {
-        const counts = {};
-        for (const c of actor.hand) if (c.rank) counts[c.rank] = (counts[c.rank] || 0) + 1;
-        const hasPair = Object.values(counts).some(v => v >= 2);
-        drawFor(actor, hasPair ? 2 : 1);
-        if (hasPair) s.logs = markActed(actor, s.logs, 'Revealed a matching Number Pair');
-        break;
-      }
-      case 'lucky_two_suits': {
-        actor.mods.luckyTwoSuits = true;
-        drawFor(actor, 1);
-        break;
-      }
-      case 'calamity_jinx': {
-        if (target) {
-          const r = drawCardsFromDeck(s, 1);
-          s.deck = r.deck; s.grave = r.grave;
-          if (r.drawn[0]) s.grave.unshift(r.drawn[0]);
-          if (forceDiscard(target, 1) > 0) s.logs = markActed(actor, s.logs, 'Inflicted Bad Luck');
-        }
-        break;
-      }
-      case 'jackpot_boost': {
-        actor.mods.jackpotBoost = true;
-        break;
-      }
-      case 'jinx_cycle': {
-        if (target && target.hand.length > 0) {
-          forceDiscard(target, 1);
-          drawFor(target, 1);
-          s.logs = markActed(actor, s.logs, 'Disrupted opponent Hand');
-        }
-        break;
-      }
-      case 'soothsayer_flip': {
-        const r = drawCardsFromDeck(s, 2);
-        s.deck = r.deck; s.grave = r.grave;
-        let kept = 0;
-        for (const c of r.drawn) {
-          if (c.rank && c.rank % 2 === 0) { actor.hand.push(c); kept++; }
-          else s.grave.unshift(c);
-        }
-        if (kept === 0 && r.drawn[0]) { actor.hand.push(s.grave.shift()); kept = 1; }
-        s.logs = markActed(actor, s.logs, 'Profited from blind Deck flip');
-        break;
-      }
-      case 'reboot_trick': {
-        for (const play of s.trickPlays) {
-          s.players[play.playerId].hand.push(play.card);
-        }
-        s.trickPlays = [];
-        s.trickTurnIdx = 0;
-        drawFor(actor, 2);
-        s.logs = addLog(s.logs, `Snake of Mercury REBOOTED the trick!`, 'chaos', 'reboot', { appendEffect: true });
-        break;
-      }
-      case 'spectator_draw': {
-        drawFor(actor, 1);
-        break;
-      }
-      case 'frenzy_discard': {
-        if (target && forceDiscard(target, 1) > 0) s.logs = markActed(actor, s.logs, 'Caused discard without Wand');
-        break;
-      }
-      case 'hypnotist_steal': {
-        if (target && target.hand.length >= 5) actor.hand.push(target.hand.pop());
-        else drawFor(actor, 1);
-        s.logs = markActed(actor, s.logs, 'Triggered Hypnotic Cue');
-        break;
-      }
-      case 'pouch_swap_opp': {
-        if (actor.pouch.length > 0 && target && target.pouch.length > 0 && !target.mods.pouchImmune) {
-          const aC = actor.pouch.pop();
-          const tC = target.pouch.pop();
-          actor.pouch.push(tC);
-          target.pouch.push(aC);
-          s.logs = markActed(actor, s.logs, `Dreamwalked and swapped Pouch card with ${target.name}`);
-        }
-        break;
-      }
-      case 'manipulator_aoe': {
-        const richest = [...others].sort((a, b) => b.hand.length - a.hand.length)[0];
-        if (richest) forceDiscard(richest, 1);
-        s.logs = markActed(actor, s.logs, 'Manipulated rival Hands');
-        break;
-      }
-      case 'listener_grave': {
-        const pulled = s.grave.length > 0 ? s.grave.shift() : null;
-        if (pulled) {
-          actor.hand.push(pulled);
-          s.logs = addLog(s.logs, `Listener pulled ${cardShortName(pulled)} from the Grave.`, 'info', `+${cardCode(pulled)}g`, { appendEffect: true });
-          s.logs = markActed(actor, s.logs, 'Pulled card from Grave after discarding');
-        }
-        selfDiscard(actor, 1, 'Listener: Choose 1 Hand card to discard.');
-        break;
-      }
-      case 'shadow_sacrifice': {
-        actor.mods.handImmune = true;
-        actor.mods.pouchImmune = true;
-        s.logs = addLog(s.logs, `Shadow Hide! ${actor.name}'s Hand & Pouch are immune this round.`, 'emerald', 'imm', { appendEffect: true });
-        break;
-      }
-      case 'grave_to_pouch_sac': {
-        if (s.grave.length > 0) {
-          const c = s.grave.shift();
-          if (actor.pouch.length < (actor.mods.maxPouch || 3)) actor.pouch.push(c);
-          else actor.hand.push(c);
-          s.logs = markActed(actor, s.logs, 'Moved top Grave card via Flesh & Blood');
-        }
-        break;
-      }
-      case 'dark_sub_4': {
-        if (actor.hand.length >= 1) {
-          selfDiscard(actor, 1, 'Dark Substitution: Choose 1 Hand card to discard for Pouch Wildcard.');
-          actor.mods.darkSubBonus = true;
-          s.logs = markActed(actor, s.logs, 'Performed Dark Substitution (Pouch Wildcard Ascension)');
-        }
-        break;
-      }
-      case 'blood_ritual': {
-        selfDiscard(actor, 1, 'Blood Ritual: Choose 1 Hand card to discard so every opponent discards 1.');
-        let cnt = 0;
-        for (const o of others) cnt += forceDiscard(o, 1);
-        if (cnt >= 1) s.logs = markActed(actor, s.logs, 'Forced opponents to discard via Blood Ritual');
-        break;
-      }
-      case 'degenerate_10': {
-        if (actor.pouch.length > 0) {
-          s.grave.unshift(actor.pouch.pop());
-          actor.mods.degenerateTen = true;
-        }
-        break;
-      }
-      case 'exhume_swap': {
-        if (actor.hand.length > 0 && s.grave.length > 0) {
-          const h = actor.hand.pop();
-          actor.hand.push(s.grave.shift());
-          s.grave.unshift(h);
-          s.logs = markActed(actor, s.logs, 'Exhumed card from Grave');
-        }
-        break;
-      }
-      case 'grave_face_pull': {
-        const idx = s.grave.findIndex(c => isFaceCard(c));
-        if (idx !== -1) actor.hand.push(s.grave.splice(idx, 1)[0]);
-        else if (s.grave.length > 0) actor.hand.push(s.grave.shift());
-        else drawFor(actor, 1);
-        s.logs = markActed(actor, s.logs, 'Pulled Face Card from Grave');
-        break;
-      }
-      case 'soul_harvest': {
-        if (s.grave.length > 0) actor.hand.push(s.grave.shift());
-        if (s.grave.length >= 4) {
-          drawFor(actor, 1);
-          s.logs = markActed(actor, s.logs, 'Harvested souls from deep Grave');
-        }
-        break;
-      }
-      case 'grave_trump_pull': {
-        const tSuit = getCardSuit(s.trumpCard);
-        const idx = s.grave.findIndex(c => !tSuit || getCardSuit(c) === tSuit);
-        if (idx !== -1) {
-          actor.hand.push(s.grave.splice(idx, 1)[0]);
-          s.logs = markActed(actor, s.logs, 'Opened Underworld Gate');
-        } else drawFor(actor, 1);
-        break;
-      }
-      case 'undying_revive': {
-        for (let i = 0; i < 2 && s.grave.length > 0; i++) actor.hand.push(s.grave.shift());
-        s.logs = markActed(actor, s.logs, 'Revived cards from Grave');
-        break;
-      }
-      case 'ferryman_swap': {
-        if (target && target.pouch.length > 0 && s.grave.length > 0 && !target.mods.pouchImmune) {
-          const tCard = target.pouch.pop();
-          target.pouch.push(s.grave.shift());
-          s.grave.unshift(tCard);
-          s.logs = markActed(actor, s.logs, `Swapped ${target.name}'s Pouch with Grave`);
-        }
-        break;
-      }
-      case 'pale_decree': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + Math.min(3, Math.floor(s.grave.length / 3) + 1);
-        break;
-      }
-      case 'pale_emperor': {
-        let added = 0;
-        for (let i = 0; i < 2 && actor.pouch.length < 3; i++) {
-          const idx = s.grave.findIndex(c => isNumberCard(c));
-          if (idx !== -1) { actor.pouch.push(s.grave.splice(idx, 1)[0]); added++; }
-        }
-        if (added > 0) s.logs = markActed(actor, s.logs, 'Enslaved Grave cards into Pouch');
-        break;
-      }
-      case 'prisoner_restraint': {
-        if (actor.pouch.length > 0) actor.hand.push(actor.pouch.pop());
-        drawFor(actor, 2);
-        break;
-      }
-      case 'werewolf_blood': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + (actor.hand.length <= 4 ? 3 : 2);
-        break;
-      }
-      case 'wraith_possess': {
-        if (target) {
-          target.mods.ascendLocked = true;
-          forceDiscard(target, 1);
-          s.logs = markActed(actor, s.logs, `Locked ${target.name}'s Ascension`);
-        }
-        break;
-      }
-      case 'puppet_curse': {
-        if (actor.hand.length > 0 && target) {
-          selfDiscard(actor, 1, 'Curse Doll: Choose 1 Hand card to discard.');
-          destroyPouch(target, 1);
-          forceDiscard(target, 1);
-          s.logs = markActed(actor, s.logs, 'Triggered Puppet Curse');
-        }
-        break;
-      }
-      case 'silence_opp': {
-        if (target) {
-          target.abilityUsed = true;
-          target.mods.silenced = true;
-          drawFor(actor, 1);
-        }
-        break;
-      }
-      case 'ancient_bane': {
-        for (const o of others) if (o.hand.length >= 5) forceDiscard(o, 1);
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        break;
-      }
-      case 'abomination_unchain': {
-        actor.mods.maxPouch = 5;
-        for (let i = 0; i < 2 && actor.hand.length > 0 && actor.pouch.length < 5; i++) {
-          actor.pouch.push(actor.hand.pop());
-        }
-        if (actor.pouch.length >= 4) s.logs = markActed(actor, s.logs, 'Unchained Pouch to 4+ cards');
-        break;
-      }
-      case 'criminal_discard': {
-        if (target && target.hand.length > 0) {
-          target.hand.sort((a, b) => (b.rank || 0) - (a.rank || 0));
-          s.grave.unshift(target.hand.shift());
-          s.logs = markActed(actor, s.logs, 'Forced Cold-Blooded discard');
-        }
-        break;
-      }
-      case 'serial_killer': {
-        if (target) {
-          const hits = destroyPouch(target, target.hand.length <= 4 ? 2 : 1);
-          if (hits > 0 || target.hand.length <= 4) s.logs = markActed(actor, s.logs, 'Struck a vulnerable target');
-        }
-        break;
-      }
-      case 'devil_desire': {
-        if (target) {
-          if (target.hand.length > 0) actor.hand.push(target.hand.pop());
-          else destroyPouch(target, 1);
-          s.logs = markActed(actor, s.logs, 'Collected Desire tribute');
-        }
-        break;
-      }
-      case 'abyssal_filth': {
-        let total = 0;
-        for (const o of others) {
-          if (o.hand.length > 5) total += forceDiscard(o, o.hand.length - 5);
-        }
-        if (total > 0) s.logs = markActed(actor, s.logs, 'Purged bloated Hands with Abyssal Filth');
-        break;
-      }
-      case 'blatherer_2': {
-        if (target) {
-          forceDiscard(target, 2);
-          if (target.hand.length <= 2 || target.skipNextTurn) s.logs = markActed(actor, s.logs, 'Broke opponent Hand');
-        }
-        break;
-      }
-      case 'massacre_aoe': {
-        selfDiscard(actor, 1, 'Massacre: Choose 1 Hand card to discard.');
-        let hits = 0;
-        for (const o of others) if (o.hand.length <= 5) hits += destroyPouch(o, 1);
-        if (hits > 0) s.logs = markActed(actor, s.logs, 'Massacred low-hand Pouches');
-        break;
-      }
-      case 'filthy_monarch': {
-        if (target) {
-          forceDiscard(target, 2);
-          if (target.hand.length <= 1 || target.skipNextTurn) {
-            drawFor(actor, 2);
-            if (actor.pouch.length < 3 && actor.hand.length > 0) actor.pouch.push(actor.hand.pop());
-            s.logs = markActed(actor, s.logs, 'Corrupted opponent to mental break');
-          }
-        }
-        break;
-      }
-      case 'savant_subtract': {
-        actor.mods.savantSubtract = true;
-        if (actor.pouch.length >= 2) s.logs = markActed(actor, s.logs, 'Prepared Savant Subtraction Math');
-        break;
-      }
-      case 'appraiser_draw': {
-        const hasFace = actor.hand.some(isFaceCard);
-        drawFor(actor, hasFace ? 2 : 1);
-        if (hasFace) s.logs = markActed(actor, s.logs, 'Appraised a Face Card');
-        break;
-      }
-      case 'artisan_artifact': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        drawFor(actor, 1);
-        s.logs = markActed(actor, s.logs, 'Forged an Artifact');
-        break;
-      }
-      case 'astronomer_wild': {
-        actor.mods.astronomerWild = true;
-        if (actor.hand.some(c => c.rank === 1 || c.rank === 10) || actor.pouch.some(c => c.rank === 1)) {
-          s.logs = markActed(actor, s.logs, 'Aligned 10s & Aces');
-        }
-        break;
-      }
-      case 'transmute_trump': {
-        actor.mods.countsAsTrump = true;
-        break;
-      }
-      case 'hand_ascend': {
-        actor.mods.handAscend = true;
-        break;
-      }
-      case 'night_owl': {
-        drawFor(actor, 1);
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
-        s.logs = markActed(actor, s.logs, 'Acted as Night Owl');
-        break;
-      }
-      case 'eternal_night': {
-        for (const o of others) forceDiscard(o, 1);
-        actor.mods.eternalNight = true;
-        break;
-      }
-      case 'swap_own_pouch': {
-        if (actor.pouch.length > 0 && actor.hand.length > 0) {
-          const p = actor.pouch.pop();
-          const h = actor.hand.pop();
-          actor.pouch.push(h);
-          actor.hand.push(p);
-          s.logs = markActed(actor, s.logs, 'Swapped Hand & Pouch via Herbalism');
-        }
-        break;
-      }
-      case 'extra_pouch_add': {
-        if (actor.pouch.length < 3 && actor.hand.length > 0) {
-          actor.pouch.push(actor.hand.pop());
-          s.logs = markActed(actor, s.logs, 'Brewed extra Pouch ingredient');
-        }
-        if (actor.pathwayId === 21) drawFor(actor, 1);
-        break;
-      }
-      case 'cups_are_trump': {
-        actor.mods.cupsAreTrump = true;
-        break;
-      }
-      case 'life_giver': {
-        drawFor(actor, actor.hand.length <= 3 ? 3 : 2);
-        break;
-      }
-      case 'crimson_moon': {
-        if (target && target.pouch.length > 0 && !target.mods.pouchImmune) {
-          const stolen = target.pouch.pop();
-          actor.hand.push(stolen);
-          target.pouchLostThisRound = true;
-          s.logs = addLog(s.logs, `${actor.name} stole ${cardShortName(stolen)} from ${target.name}'s Pouch (Crimson Moon)!`, 'gold', `${pCode(target.id)}: -/${cardCode(stolen)}s`, { appendEffect: true });
-        }
-        drawFor(actor, 1);
-        break;
-      }
-      case 'bard_inspire': {
-        drawFor(actor, 1);
-        if (target) drawFor(target, 1);
-        s.logs = markActed(actor, s.logs, 'Inspired self and opponent');
-        break;
-      }
-      case 'flash_light': {
-        const d = drawFor(actor, 1);
-        if (d[0] && (d[0].suit === 'cups' || d[0].suit === 'pentacles')) {
-          drawFor(actor, 1);
-          s.logs = markActed(actor, s.logs, 'Revealed Cup/Pentacle with Flash of Light');
-        }
-        break;
-      }
-      case 'notary_pact': {
-        if (actor.hand.length > 0 && target && target.hand.length > 0) {
-          const tmp = actor.hand.pop();
-          actor.hand.push(target.hand.pop());
-          target.hand.push(tmp);
-          drawFor(actor, 1);
-          drawFor(target, 1);
-          s.logs = markActed(actor, s.logs, 'Completed Notarized Pact');
-        }
-        break;
-      }
-      case 'sun_protect': {
-        actor.mods.sunFloor = true;
-        drawFor(actor, 1);
-        break;
-      }
-      case 'radiant_law': {
-        for (const p of s.players) drawFor(p, 1);
-        s.logs = markActed(actor, s.logs, 'Enacted Radiant Law');
-        break;
-      }
-      case 'sun_boost': {
-        actor.mods.sunBoost = 3;
-        break;
-      }
-      case 'white_angel': {
-        drawFor(actor, 2);
-        for (const o of others) o.mods = {};
-        break;
-      }
-      case 'arbiter_auth': {
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
-        actor.mods.arbiterTrumpDraw = true;
-        s.logs = addLog(s.logs, `Authority! +1 trick value (draw 1 if you play Trump Suit).`, 'gold');
-        break;
-      }
-      case 'interrogator': {
-        if (target) {
-          const tSuit = getCardSuit(s.trumpCard);
-          const hasTrump = tSuit && target.hand.some(c => getCardSuit(c) === tSuit);
-          forceDiscard(target, hasTrump ? 2 : 1);
-          s.logs = markActed(actor, s.logs, 'Interrogated opponent');
-        }
-        break;
-      }
-      case 'forbid_swords': {
-        if (actor.isHuman) {
-          s.pendingInteraction = {
-            type: 'FORBID_SUIT',
-            title: 'Judge Prohibition — Choose a Suit to Forbid This Trick'
-          };
-        } else {
-          s.roundMods.forbidSuit = 'swords';
-          s.roundMods.forbidOwner = playerId;
-          s.logs = addLog(s.logs, `${actor.name} PROHIBITED Swords for this trick!`, 'gold', '!forbid(S)', { appendEffect: true });
-          s.logs = markActed(actor, s.logs, 'Enforced Prohibition');
-        }
-        break;
-      }
-      case 'balancer_equalize': {
-        for (const o of others) {
-          const diff = Math.min(2, Math.max(0, o.hand.length - actor.hand.length));
-          if (diff > 0) forceDiscard(o, diff);
-        }
-        break;
-      }
-      case 'supreme_verdict': {
-        s.roundMods.abolishTrump = true;
-        actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
-        break;
-      }
-      case 'doctor_heal': {
-        if (s.grave.length > 0) {
-          actor.hand.push(s.grave.shift());
-          s.logs = markActed(actor, s.logs, 'Recovered card from Grave');
-        }
-        actor.mods.handImmune = true;
-        break;
-      }
-      case 'harvest_draw': {
-        drawFor(actor, actor.pouch.length >= 3 ? 2 : 1);
-        if (actor.pouch.length >= 3) s.logs = markActed(actor, s.logs, 'Harvested from full 3-card Pouch');
-        break;
-      }
-      case 'grave_to_pouch_free': {
-        const idx = s.grave.findIndex(c => c.type === 'minor');
-        if (idx !== -1 && actor.pouch.length < 3) {
-          actor.pouch.push(s.grave.splice(idx, 1)[0]);
-          s.logs = markActed(actor, s.logs, 'Cycled Grave card into Pouch');
-        }
-        break;
-      }
-      case 'world_tree': {
-        actor.mods.pouchImmune = true;
-        actor.mods.mathLeeway = 2;
-        break;
-      }
-      default: {
-        drawFor(actor, 1);
-        break;
-      }
-    }
-    const _tvEffects = [];
-    const _tbDiff = (actor.mods.trickBonus || 0) - _tvBeforeActor.tb;
-    if (_tbDiff > 0) _tvEffects.push(`+${_tbDiff}`);
-    const _wcbDiff = (actor.mods.wandCupBonus || 0) - _tvBeforeActor.wcb;
-    if (_wcbDiff > 0) _tvEffects.push(`+${_wcbDiff} W/C`);
-    const _sbDiff = (actor.mods.sunBoost || 0) - _tvBeforeActor.sb;
-    if (_sbDiff > 0) _tvEffects.push(`+${_sbDiff} C/P`);
-    if (actor.mods.jackpotBoost && !_tvBeforeActor.jb) _tvEffects.push('+4 Trump');
-    for (const ob of _tvBeforeOpps) {
-      const o = s.players[ob.id];
-      if (!o) continue;
-      const _tpDiff = (o.mods.trickPenalty || 0) - ob.tp;
-      if (_tpDiff > 0) _tvEffects.push(`${pCode(o.id)}: -${_tpDiff}`);
-      const _ntpDiff = (o.mods.nonTrumpPenalty || 0) - ob.ntp;
-      if (_ntpDiff > 0) _tvEffects.push(`${pCode(o.id)}: -${_ntpDiff} non-T`);
-    }
-    if (_tvEffects.length > 0) {
-      s.logs = addLog(s.logs, `Trick value modifier active: ${_tvEffects.join(', ')}.`, 'gold', _tvEffects.join(', '), { appendEffect: true });
+    if (!res.ok) {
+      if (actor.isHuman) sfx.error();
+      s.logs = addLog(s.logs, res.error || 'Ability could not be executed.', 'danger');
+      return state;
     }
 
+    if (res.tokens && res.tokens.length > 0) {
+      s.logs = addLog(
+        s.logs,
+        `${seqData?.name || tag}: ${res.tokens.join(', ')}`,
+        'gold',
+        res.tokens.join(', '),
+        { appendEffect: true }
+      );
+    }
+    if (s.pending) {
+      s.pendingInteraction = { type: 'UNIFIED_PENDING', pending: s.pending };
+    }
     return s;
   }
 
@@ -2648,7 +1035,7 @@ export default function App() {
   function playTrickCard(state, playerId, card, targetOppId = null, skipInterruptCheck = false) {
     let s = {
       ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })),
+      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })),
       deck: [...state.deck],
       grave: [...state.grave],
       trickPlays: [...state.trickPlays],
@@ -2679,7 +1066,8 @@ export default function App() {
       if (s.trickTurnIdx >= s.trickOrder.length) {
         const winPlay = evaluateTrickWinner(s.trickPlays, s.trumpCard, s.roundMods);
         s.trickWinnerId = winPlay ? winPlay.playerId : 0;
-        s.logs = addLog(s.logs, `TRICK WINNER: ${s.players[s.trickWinnerId]?.name || 'Player'} wins with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold');
+        const winP = s.players[s.trickWinnerId];
+        s.logs = addLog(s.logs, `TRICK WINNER: ${winP?.name || 'Player'} ${winP?.isHuman ? 'win' : 'wins'} with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold');
         s.phase = 'TRICK_REWARD';
       }
       return s;
@@ -2689,8 +1077,8 @@ export default function App() {
     // Paper Figurine (sword + figurine charge), instant Major, or Seq ability
     const isAttackingHuman = !skipInterruptCheck && target && target.isHuman && !actor.isHuman && !s.roundMods.cancelSuitActions && !s.roundMods.globalImmunity && !actor.mods.unblockable && !s.roundMods.spatialLock && !s.roundMods.apocalypse;
     if (isAttackingHuman && (card.suit === 'swords' || card.suit === 'wands')) {
-      const canFigurine = card.suit === 'swords' && !!target.mods.clownFigurine && target.pouch.length > 0 && target.hand.length > 0;
-      const swordHit = card.suit === 'swords' && target.pouch.length > 0 && !target.mods.pouchImmune;
+      const canFigurine = card.suit === 'swords' && !!target.mods.clownFigurine && target.bag.length > 0 && target.hand.length > 0;
+      const swordHit = card.suit === 'swords' && target.bag.length > 0 && !target.mods.bagImmune;
       const wandHit = card.suit === 'wands' && !target.mods.handImmune;
       if (swordHit || wandHit || canFigurine) {
         // Knight only on swords; Queen only on wands — never cross-offer
@@ -2729,20 +1117,30 @@ export default function App() {
     }
 
     // Calculate effective trick value & suit
-    let effValue = card.rank <= 10 ? card.rank : (actor.mods.faceCanWin ? 11 : 0);
-    if (actor.mods.trickBonus && card.rank <= 9) effValue = Math.min(9, effValue + actor.mods.trickBonus);
-    if (actor.mods.wandCupBonus && (card.suit === 'wands' || card.suit === 'cups') && card.rank <= 9) {
-      effValue = Math.min(9, effValue + actor.mods.wandCupBonus);
+    const isLeadingPlay = s.trickPlays.length === 0;
+    const isLastPlay = s.trickPlays.length === s.trickOrder.length - 1;
+    const isTrumpCardPlay = !!(s.trumpCard && getCardSuit(card) === getCardSuit(s.trumpCard) && !s.roundMods.abolishTrump && !s.roundMods.noTrumpChariot);
+
+    let faceWinValue = 0;
+    if (actor.mods.ironBloodedKnight && (card.rank === 12 || card.rank === 14)) faceWinValue = 11;
+    else if (actor.mods.knowledgeMoorKing && card.rank === 14) faceWinValue = 10;
+
+    let effValue = card.rank <= 10 ? card.rank : (faceWinValue || 0);
+    if (actor.mods.degenerateTen) {
+      effValue = 10;
+    } else if (card.rank <= 9) {
+      if (actor.mods.trickBonus) effValue = Math.min(9, effValue + actor.mods.trickBonus);
+      if (actor.mods.nightOwlLastBonus && isLastPlay) effValue = Math.min(9, effValue + 1);
+      if (actor.mods.wandCupBonus && (card.suit === 'wands' || card.suit === 'cups')) effValue = Math.min(9, effValue + actor.mods.wandCupBonus);
+      if (actor.mods.sunBoost && (card.suit === 'cups' || card.suit === 'pentacles')) effValue = Math.min(9, effValue + actor.mods.sunBoost);
     }
-    if (actor.mods.sunBoost && (card.suit === 'cups' || card.suit === 'pentacles') && card.rank <= 9) {
-      effValue = Math.min(9, effValue + actor.mods.sunBoost);
+    if (actor.mods.worldTrickBonus && card.rank <= 10) {
+      effValue = Math.min(10, effValue + actor.mods.worldTrickBonus);
     }
     if (actor.mods.jackpotBoost && s.trumpCard && (getCardSuit(card) === getCardSuit(s.trumpCard) || (card.rank && card.rank === s.trumpCard.rank))) {
       effValue = Math.min(10, effValue + 4);
       s.logs = markActed(actor, s.logs, 'Hit Jackpot match with Trump');
     }
-    const isLeadingPlay = s.trickPlays.length === 0;
-    const isTrumpCardPlay = !!(s.trumpCard && getCardSuit(card) === getCardSuit(s.trumpCard) && !s.roundMods.abolishTrump && !s.roundMods.noTrumpChariot);
     if (actor.mods.nonTrumpPenalty && !isTrumpCardPlay && effValue > 1) {
       effValue = Math.max(1, effValue - actor.mods.nonTrumpPenalty);
     }
@@ -2763,315 +1161,74 @@ export default function App() {
     }
 
     const countsAsTrump = !!actor.mods.countsAsTrump || (!!actor.mods.cupsAreTrump && card.suit === 'cups');
+    const countsAsLead = !!actor.mods.countsAsLead;
     const isTenOverride = card.rank === 10 || !!actor.mods.degenerateTen;
 
-    s.trickPlays.push({
+    const playEntry = {
       playerId,
       card,
       effValue,
       effSuit: card.suit,
       isTenOverride,
       countsAsTrump,
-      faceCanWin: !!actor.mods.faceCanWin,
-      winsTies: !!actor.mods.winsTies
-    });
+      countsAsLead,
+      faceCanWin: faceWinValue > 0,
+      faceWinValue,
+      astronomerTenAsAce: !!actor.mods.astronomerWild,
+      winsTies: !!actor.mods.winsTies,
+      absorbed: false
+    };
+    s.trickPlays.push(playEntry);
 
     const playEffects = [];
     const playDetails = [`${actor.name} played ${cardShortName(card)}`];
     let playTone = 'normal';
-    const postInterruptLogs = [];
 
-    // Immediate King + Suit Action Resolution (unless silenced/canceled)
+    // Unified King + 4 Suit Action Resolution (single source of truth via src/engine/)
     if (!s.roundMods.cancelSuitActions && !actor.mods.silenced) {
-      const times = actor.mods.doubleSuit ? 2 : 1;
-      if (actor.mods.doubleSuit) s.logs = markActed(actor, s.logs, 'Resolved a doubled Suit Action');
+      if (!s.rngState) s.rngState = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
+      if (!s.revealed) s.revealed = {};
+      if (!s.pendingQueue) s.pendingQueue = [];
+      for (const pl of s.players) {
+        if (!pl.faceCounts) pl.faceCounts = { K: 0, Q: 0, N: 0, P: 0 };
+        if (!pl.exiledBagUids) pl.exiledBagUids = [];
+        if (!pl.pageTrapUids) pl.pageTrapUids = [];
+      }
 
-      // KING ACTION (also continues into Suit Action below!)
       if (card.rank === 14 && target) {
-        const revealedBefore = [...target.hand];
-        if (revealedBefore.length > 0) {
-          playEffects.push(`${pCode(target.id)}: V(${revealedBefore.map(cardCode).join(',')})`);
-        }
-        const matchIdx = target.hand.findIndex(c => c.suit === card.suit);
-        if (matchIdx !== -1) {
-          const stolen = target.hand.splice(matchIdx, 1)[0];
-          actor.hand.push(stolen);
-          playEffects.push(`${pCode(target.id)}: -${cardCode(stolen)}s`);
-          playDetails.push(`revealed ${target.name}'s Hand (${revealedBefore.map(cardShortName).join(', ')}) and stole ${cardShortName(stolen)}`);
+        const kRes = unifiedFaceKing(s, { actor, target, kingCard: card, tokens: playEffects });
+        if (kRes.stolen) {
+          playDetails.push(`revealed ${target.name}'s Hand and stole ${cardShortName(kRes.stolen)}`);
           playTone = 'gold';
-        } else {
-          playDetails.push(`revealed ${target.name}'s Hand (${revealedBefore.length > 0 ? revealedBefore.map(cardShortName).join(', ') : 'empty'} — no ${SUIT_META[card.suit].name} found)`);
         }
-        if (actor.pathwayId === 16 && actor.seq === 2) s.logs = markActed(actor, s.logs, 'Resolved King theft');
       }
 
-      // INSTIGATOR REDIRECT (Empress Seq 8): bounce incoming Sword/Wand to another active opponent + draw 1!
-      if ((card.suit === 'swords' || card.suit === 'wands') && target && target.mods.redirectNext && !s.roundMods.globalImmunity) {
-        const instigator = target;
-        instigator.mods.redirectNext = false;
-        const rDraw = drawCardsFromDeck(s, 1);
-        s.deck = rDraw.deck; s.grave = rDraw.grave;
-        instigator.hand.push(...rDraw.drawn);
-        const alt = s.players.find(o => o.id !== actor.id && o.id !== instigator.id && !o.skippedThisRound) || actor;
-        playEffects.push(`${pCode(instigator.id)}: redirect>${pCode(alt.id)}${rDraw.drawn[0] ? ', +' + cardCode(rDraw.drawn[0]) : ''}`);
-        playDetails.push(`INSTIGATOR! ${instigator.name} redirected the ${SUIT_META[card.suit].name} to ${alt.name} and drew ${rDraw.drawn.map(cardShortName).join(', ')}`);
-        s.logs = markActed(instigator, s.logs, 'Redirected an attack with Instigator');
-        target = alt;
+      const suitRes = unifiedSuitAction(s, card.suit, {
+        actor,
+        target,
+        sourceCard: card,
+        allowInterrupt: false,
+        autoResolveInterrupts: !skipInterruptCheck && !(target && target.isHuman),
+        allowHumanChoose: !!(target && target.isHuman),
+        tokens: playEffects
+      });
+      if (suitRes?.absorbedByPaladin) {
+        playEntry.absorbed = true;
+        sfx.shieldBlock();
       }
-
-      // SUIT ACTION (always fires, including when playing a King!)
-      if (card.suit === 'swords' && target && !s.roundMods.globalImmunity) {
-        target.targetedThisRound = true;
-        // AI interrupt: Knight, instant Major, or Seq ability (NN meta head 6 when available)
-        let aiSwordInterrupted = false;
-        if (!target.isHuman && !actor.mods.unblockable && !s.roundMods.spatialLock && !s.roundMods.apocalypse) {
-          const knights = target.hand.filter(c => c.rank === 12);
-          const majors = target.hand.filter(c => c.type === 'major');
-          const canAbil = !target.abilityUsed && target.seq > 0;
-          let wantInt = knights.length > 0;
-          try {
-            const intBrain = target.brain || aiBrainMode;
-            if (isAscentBrain(intBrain)) {
-              const net = makeAscentNet();
-              if (net) wantInt = queryPolicyYesNo(net, s, target.id, 'meta_yesno');
-            } else if (intBrain === 'nn_small' || intBrain === 'nn_medium' || intBrain === 'nn_large' || intBrain === 'nn_easy' || intBrain === 'nn_tabula' || intBrain === 'nn_hard') {
-              const net = intBrain === 'nn_large' || intBrain === 'nn_hard' ? nnLargeRef.current
-                : intBrain === 'nn_medium' || intBrain === 'nn_tabula' ? nnMediumRef.current
-                  : nnSmallRef.current;
-              if (net) wantInt = queryPolicyYesNo(net, s, target.id, 'meta_yesno');
-            }
-          } catch (_) { /* heuristic fallback */ }
-          if (wantInt && (knights.length || majors.length || canAbil)) {
-            if (knights.length) {
-              const kn = knights[0];
-              target.hand = target.hand.filter(c => c.uid !== kn.uid);
-              sfx.shieldBlock();
-              playEffects.push(`${instantCastCode(target, cardCode(kn))}`);
-              playDetails.push(`${target.name} blocked Sword with ${cardShortName(kn)}`);
-              playTone = 'emerald';
-              postInterruptLogs.push(() => {
-                applyInstantFaceSuitAction(s, target, actor, kn);
-                s.grave.unshift(kn);
-                if (target.pathwayId === 8 && (target.seq === 8 || target.seq === 7)) s.logs = markActed(target, s.logs, 'Blocked a Sword with Knight');
-              });
-              aiSwordInterrupted = true;
-            } else {
-              const prefer = majors.find(m => m.majorId === 14 || m.majorId === 8) || majors[0];
-              if (prefer) {
-                s = resolveChaosEvent(s, target.id, prefer, actor.id);
-                playEffects.push(`${instantCastCode(target, cardCode(prefer))}`);
-                playDetails.push(`${target.name} interrupted with instant ${cardShortName(prefer)}`);
-                playTone = 'violet';
-                aiSwordInterrupted = true;
-                if (s.roundMods.cancelSuitActions || target.mods.pouchImmune) {
-                  /* attack neutralized */
-                }
-              } else if (canAbil) {
-                s = executeSequenceAbility(s, target.id, actor.id, null, 0, { asInstant: true });
-                playDetails.push(`${target.name} interrupted with Seq ability`);
-                playTone = 'gold';
-                aiSwordInterrupted = true;
-              }
-            }
-          }
-        }
-        if (aiSwordInterrupted) {
-          /* suit attack cancelled / mitigated by interrupt */
-        } else if (target.mods.dawnPaladin) {
-          if (target.pouch.length < (target.mods.maxPouch || 3)) target.pouch.push(card);
-          else target.hand.push(card);
-          s.trickPlays[s.trickPlays.length - 1].absorbed = true;
-          sfx.shieldBlock();
-          playEffects.push(`${pCode(target.id)}: +/${cardCode(card)}`);
-          playDetails.push(`Dawn Paladin absorbed ${cardShortName(card)} into ${target.name}'s Bag`);
-          playTone = 'emerald';
-          s.logs = markActed(target, s.logs, 'Absorbed attacking Sword');
-        } else if (
-          target.mods.clownFigurine &&
-          !target.isHuman &&
-          target.pouch.length > 0 &&
-          target.hand.length > 0 &&
-          // Prefer figurine when Bag has an ascension key or only 1–2 cards left
-          (target.pouch.some(c => c.rank === target.seq || c.rank === 10) || target.pouch.length <= 2 || Math.random() < 0.55)
-        ) {
-          target.mods.clownFigurine = false;
-          const pIdx = Math.floor(Math.random() * target.pouch.length);
-          const hIdx = Math.floor(Math.random() * target.hand.length);
-          const fromP = target.pouch[pIdx];
-          const fromH = target.hand[hIdx];
-          target.pouch[pIdx] = fromH;
-          target.hand[hIdx] = fromP;
-          sfx.shieldBlock();
-          playEffects.push(`${pCode(target.id)}: /B↔H(${cardCode(fromP)}↔${cardCode(fromH)})`);
-          playDetails.push(`Paper Figurine! ${target.name} swapped ${cardShortName(fromP)} (Bag) with ${cardShortName(fromH)} (Hand)`);
-          playTone = 'emerald';
-          if (target.pathwayId === 0 && target.seq === 8) s.logs = markActed(target, s.logs, 'Survived a Sword with Paper Figurine');
-        } else if (!target.mods.pouchImmune) {
-          const hits = (s.roundMods.apocalypse ? 2 : 1) * times;
-          let destroyed = 0;
-          const destroyedCards = [];
-          for (let h = 0; h < hits && target.pouch.length > 0; h++) {
-            const idx = Math.floor(Math.random() * target.pouch.length);
-            const pCard = target.pouch[idx];
-            if (pCard.rank === 11 || target.mods.despairTraps) {
-              target.pouch.splice(idx, 1);
-              s.grave.unshift(pCard);
-              let stolenByTrap = null;
-              let stolenFromPouch = false;
-              if (actor.pouch.length > 0) { stolenByTrap = actor.pouch.pop(); target.hand.push(stolenByTrap); stolenFromPouch = true; }
-              else if (actor.hand.length > 0) { stolenByTrap = actor.hand.pop(); target.hand.push(stolenByTrap); }
-              sfx.swordHit();
-              const stealTok = stolenByTrap ? `, ${stolenFromPouch ? '-/' : '-'}${cardCode(stolenByTrap)}s` : '';
-              playEffects.push(`${pCode(target.id)}: -/${cardCode(pCard)}${stealTok}`);
-              playDetails.push(`PAGE TRAP! ${target.name}'s ${cardShortName(pCard)} counter-stole ${stolenByTrap ? cardShortName(stolenByTrap) : 'a card'} from ${actor.name}`);
-              playTone = 'danger';
-              if (target.pathwayId === 0 && target.seq === 4) s.logs = markActed(target, s.logs, 'Triggered Page Trap');
-              if (target.pathwayId === 3 && target.seq === 4) s.logs = markActed(target, s.logs, 'Triggered Page Trap');
-            } else {
-              target.pouch.splice(idx, 1);
-              s.grave.unshift(pCard);
-              destroyedCards.push(pCard);
-              target.pouchLostThisRound = true;
-              destroyed++;
-              sfx.swordHit();
-            }
-          }
-          if (destroyed > 0) {
-            playEffects.push(`${pCode(target.id)}: ${destroyedCards.map(c => '-/' + cardCode(c)).join(',')}`);
-            playDetails.push(`Sword destroyed ${destroyedCards.map(cardShortName).join(', ')} in ${target.name}'s Bag`);
-            playTone = 'danger';
-            if (actor.mods.assassinSwordDraw) {
-              const r = drawCardsFromDeck(s, 1);
-              s.deck = r.deck; s.grave = r.grave;
-              actor.hand.push(...r.drawn);
-              playEffects.push(r.drawn.map(c => '+' + cardCode(c)).join(','));
-              playDetails.push(`Assassin drew ${r.drawn.map(cardShortName).join(', ')}`);
-            }
-            if ((actor.pathwayId === 7 && actor.seq === 9) || (actor.pathwayId === 3 && (actor.seq === 9 || actor.seq === 7 || actor.seq === 1)) || (actor.pathwayId === 5 && actor.seq === 4) || (actor.pathwayId === 8 && actor.seq === 7) || (actor.pathwayId === 4 && actor.seq === 8)) {
-              s.logs = markActed(actor, s.logs, 'Destroyed an opponent Bag card');
-            }
-          }
-        }
-      } else if (card.suit === 'wands' && target && !s.roundMods.globalImmunity) {
-        target.targetedThisRound = true;
-        let aiWandInterrupted = false;
-        if (!target.isHuman && !actor.mods.unblockable && !s.roundMods.spatialLock && !s.roundMods.apocalypse) {
-          const queens = target.hand.filter(c => c.rank === 13);
-          const majors = target.hand.filter(c => c.type === 'major');
-          const canAbil = !target.abilityUsed && target.seq > 0;
-          let wantInt = queens.length > 0;
-          try {
-            const intBrain = target.brain || aiBrainMode;
-            if (isAscentBrain(intBrain)) {
-              const net = makeAscentNet();
-              if (net) wantInt = queryPolicyYesNo(net, s, target.id, 'meta_yesno');
-            } else if (intBrain === 'nn_small' || intBrain === 'nn_medium' || intBrain === 'nn_easy' || intBrain === 'nn_tabula' || intBrain === 'nn_hard') {
-              const net = intBrain === 'nn_large' || intBrain === 'nn_hard' ? nnLargeRef.current
-                : intBrain === 'nn_medium' || intBrain === 'nn_tabula' ? nnMediumRef.current
-                  : nnSmallRef.current;
-              if (net) wantInt = queryPolicyYesNo(net, s, target.id, 'meta_yesno');
-            }
-          } catch (_) { /* heuristic fallback */ }
-          if (wantInt && (queens.length || majors.length || canAbil)) {
-            if (queens.length) {
-              const qn = queens[0];
-              target.hand = target.hand.filter(c => c.uid !== qn.uid);
-              sfx.shieldBlock();
-              playEffects.push(`${instantCastCode(target, cardCode(qn))}`);
-              aiWandInterrupted = true;
-              playDetails.push(`${target.name} blocked Wand with ${cardShortName(qn)}`);
-              playTone = 'emerald';
-              postInterruptLogs.push(() => {
-                applyInstantFaceSuitAction(s, target, actor, qn);
-                s.grave.unshift(qn);
-                if (target.pathwayId === 8 && (target.seq === 8 || target.seq === 7)) s.logs = markActed(target, s.logs, 'Blocked a Wand with Queen');
-              });
-            } else {
-              const prefer = majors.find(m => m.majorId === 14 || m.majorId === 8) || majors[0];
-              if (prefer) {
-                s = resolveChaosEvent(s, target.id, prefer, actor.id);
-                playEffects.push(`${instantCastCode(target, cardCode(prefer))}`);
-                playDetails.push(`${target.name} interrupted with instant ${cardShortName(prefer)}`);
-                aiWandInterrupted = true;
-              } else if (canAbil) {
-                s = executeSequenceAbility(s, target.id, actor.id, null, 0, { asInstant: true });
-                playDetails.push(`${target.name} interrupted with Seq ability`);
-                aiWandInterrupted = true;
-              }
-            }
-          }
-        }
-        if (aiWandInterrupted) {
-          /* mitigated by interrupt */
-        } else if (!target.mods.handImmune) {
-          if (target.isHuman && !(target.mods.sunFloor && target.hand.length <= 3)) {
-            const maxAllowed = target.mods.sunFloor ? Math.max(0, target.hand.length - 3) : target.hand.length;
-            const actualDrop = Math.min(times, maxAllowed);
-            if (actualDrop > 0) {
-              s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: actualDrop, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: `${actor.name} played ${cardShortName(card)}! Choose ${actualDrop} card(s) to discard.` };
-              target.lostCardThisRound = true;
-              playDetails.push(`Wand forces ${target.name} to choose ${actualDrop} card(s) to discard`);
-              playTone = 'danger';
-            } else if (target.hand.length === 0) {
-              target.skipNextTurn = true;
-              playEffects.push(`${pCode(target.id)}: MB()`);
-              playDetails.push(`MENTAL BREAK! ${target.name} had 0 cards and loses next turn`);
-              playTone = 'danger';
-            }
-          } else {
-            const wandDropped = [];
-            for (let h = 0; h < times; h++) {
-              if (target.mods.sunFloor && target.hand.length <= 3) break;
-              if (target.hand.length === 0) {
-                target.skipNextTurn = true;
-                playEffects.push(`${pCode(target.id)}: MB()`);
-                playDetails.push(`MENTAL BREAK! ${target.name} had 0 cards and loses next turn`);
-                if (actor.pathwayId === 7 && actor.seq === 1) s.logs = markActed(actor, s.logs, 'Forced opponent to lose a turn');
-                break;
-              }
-              const idx = pickDiscardCardIdx(target.hand, target.seq);
-              const dCard = target.hand.splice(idx, 1)[0];
-              wandDropped.push(dCard);
-              s.grave.unshift(dCard);
-              target.lostCardThisRound = true;
-            }
-            if (wandDropped.length > 0) {
-              playEffects.push(`${pCode(target.id)}: ${wandDropped.map(c => '-' + cardCode(c)).join(',')}`);
-              playDetails.push(`Wand forced ${target.name} to discard ${wandDropped.map(cardShortName).join(', ')}`);
-              playTone = 'danger';
-            }
-          }
-          if ((actor.pathwayId === 15 && actor.seq === 9) || (actor.pathwayId === 3 && (actor.seq === 8 || actor.seq === 5)) || (actor.pathwayId === 4 && actor.seq === 8)) {
-            s.logs = markActed(actor, s.logs, 'Forced an opponent to discard with a Wand');
-          }
-        }
-      } else if (card.suit === 'pentacles') {
-        const r = drawCardsFromDeck(s, times);
-        s.deck = r.deck; s.grave = r.grave;
-        actor.hand.push(...r.drawn);
-        if (r.drawn.length > 0) {
-          playEffects.push(r.drawn.map(c => '+' + cardCode(c)).join(','));
-          playDetails.push(`Pentacle drew ${r.drawn.map(cardShortName).join(', ')}`);
-          playTone = 'emerald';
-        }
-        if ((actor.pathwayId === 16 && actor.seq === 9) || (actor.pathwayId === 21 && actor.seq === 5) || (actor.pathwayId === 19 && (actor.seq === 8 || actor.seq === 7))) {
-          s.logs = markActed(actor, s.logs, 'Played a Pentacle');
-        }
-      } else if (card.suit === 'cups') {
-        const healedCards = [];
-        for (let h = 0; h < times && s.grave.length > 0; h++) {
-          const hc = s.grave.shift();
-          actor.hand.push(hc);
-          healedCards.push(hc);
-        }
-        if (healedCards.length > 0) {
-          playEffects.push(healedCards.map(c => '+' + cardCode(c) + 'g').join(','));
-          playDetails.push(`Cup pulled ${healedCards.map(cardShortName).join(', ')} from Grave`);
-          playTone = 'info';
-        }
-        if ((actor.pathwayId === 18 && actor.seq === 8) || (actor.pathwayId === 21 && actor.seq === 8) || (actor.pathwayId === 13 && actor.seq === 9)) {
-          s.logs = markActed(actor, s.logs, 'Played a Cup');
-        }
+      if (suitRes?.hits > 0) {
+        sfx.swordHit();
+        playTone = 'danger';
+      } else if (suitRes?.blockedByKnight || suitRes?.blockedByQueen || suitRes?.blockedByFigurine || suitRes?.shielded || suitRes?.grafted) {
+        sfx.shieldBlock();
+        playTone = 'emerald';
+      }
+      if (suitRes?.needsChoice) {
+        s.pending = suitRes.needsChoice;
+        s.pendingInteraction = { type: 'UNIFIED_PENDING', pending: suitRes.needsChoice };
+      }
+      if (playEffects.length > 0) {
+        playDetails.push(playEffects.join(', '));
       }
     }
 
@@ -3080,7 +1237,6 @@ export default function App() {
     const tvTag = tvDelta !== 0 ? `(${tvDelta > 0 ? '+' : ''}${tvDelta}=${effValue})` : '';
     const unifiedCode = `${pCode(playerId)}: ${cardCode(card)}${tvTag}${playEffects.length > 0 ? ` (${playEffects.join(', ')})` : ''}`;
     s.logs = addLog(s.logs, playDetails.join(' — ') + '.', playTone, unifiedCode);
-    for (const fn of postInterruptLogs) fn();
 
     // Play-based Acting checks
     if (actor.pathwayId === 4 && actor.seq === 9 && card.rank <= 6) s.logs = markActed(actor, s.logs, 'Played a card ≤ 6');
@@ -3088,7 +1244,10 @@ export default function App() {
     if (actor.pathwayId === 8 && actor.seq === 8 && card.rank <= 10 && card.rank >= 5) s.logs = markActed(actor, s.logs, 'Played a card ≥ 5');
     if (actor.pathwayId === 8 && actor.seq === 3 && isFaceCard(card)) s.logs = markActed(actor, s.logs, 'Played a Face Card');
     if (actor.pathwayId === 16 && actor.seq === 5 && (card.rank === 1 || card.rank === 10)) s.logs = markActed(actor, s.logs, 'Played a 10 or Ace');
-    if (actor.pathwayId === 17 && actor.seq === 9 && s.trickPlays.length === s.players.length) s.logs = markActed(actor, s.logs, 'Played last in the trick');
+    if (actor.pathwayId === 17 && actor.seq === 9 && isLastPlay) s.logs = markActed(actor, s.logs, 'Played last in the trick');
+    if (actor.pathwayId === 20 && actor.seq === 9 && (isTrumpCardPlay || (s.trickPlays[0] && card.suit === s.trickPlays[0].effSuit))) {
+      s.logs = markActed(actor, s.logs, 'Played Leading or Trump Suit');
+    }
 
     // Advance trick turn
     s.trickTurnIdx++;
@@ -3101,7 +1260,18 @@ export default function App() {
       const winPlay = evaluateTrickWinner(s.trickPlays, s.trumpCard, s.roundMods);
       s.trickWinnerId = winPlay ? winPlay.playerId : 0;
       const winner = s.players[s.trickWinnerId];
-      s.logs = addLog(s.logs, `TRICK WINNER: ${winner.name} wins with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold');
+      s.logs = addLog(s.logs, `TRICK WINNER: ${winner.name} ${winner.isHuman ? 'win' : 'wins'} with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold');
+
+      // Parasite (P6S4): draw 1 extra card when trick resolves!
+      for (const pl of s.players) {
+        if (pl.mods.parasiteTrickDraw) {
+          pl.mods.parasiteTrickDraw = false;
+          const r = drawCardsFromDeck(s, 1);
+          s.deck = r.deck; s.grave = r.grave;
+          pl.hand.push(...r.drawn);
+          if (r.drawn.length > 0) s.logs = addLog(s.logs, `PARASITE! ${pl.name} drew ${r.drawn.map(cardShortName).join(', ')} at trick end.`, 'emerald', `${pCode(pl.id)}: +${cardCode(r.drawn[0])}`);
+        }
+      }
 
       // War Bishop War penalty on trick losers
       if (s.roundMods.warDeclared) {
@@ -3145,15 +1315,15 @@ export default function App() {
           s.logs = addLog(s.logs, `WARRIOR! ${pl.name} lost the trick and claimed ${cardShortName(winPlay.card)} into Hand!`, 'emerald', `${pCode(pl.id)}: (+${cardCode(winPlay.card)})`);
         }
       }
-      // Emperor S6 Baron of Corruption: take 1 played trick card into Pouch!
+      // Emperor S6 Baron of Corruption: take 1 played trick card into Bag!
       for (const pl of s.players) {
-        if (pl.mods.baronPouch && pl.pouch.length < (pl.mods.maxPouch || 3)) {
+        if (pl.mods.baronBag && pl.bag.length < (pl.mods.maxBag || 3)) {
           const avail = s.trickPlays.filter(tp => !tp.absorbed);
           const pickTp = avail.find(tp => tp.card.type === 'minor' && (tp.card.rank === 10 || tp.card.rank <= pl.seq)) || avail[0];
           if (pickTp) {
-            pl.pouch.push(pickTp.card);
+            pl.bag.push(pickTp.card);
             pickTp.absorbed = true;
-            s.logs = addLog(s.logs, `BARON OF CORRUPTION! ${pl.name} tucked ${cardShortName(pickTp.card)} from the trick into Pouch!`, 'gold', `${pCode(pl.id)}: (+/${cardCode(pickTp.card)})`);
+            s.logs = addLog(s.logs, `BARON OF CORRUPTION! ${pl.name} tucked ${cardShortName(pickTp.card)} from the trick into Bag!`, 'gold', `${pCode(pl.id)}: (+/${cardCode(pickTp.card)})`);
           }
         }
       }
@@ -3165,8 +1335,10 @@ export default function App() {
       if (winner.pathwayId === 2 && winner.seq === 3) s.logs = markActed(winner, s.logs, 'Won trick after Clairvoyance');
       if (winner.pathwayId === 3 && (winner.seq === 9 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won the trick');
       if (winner.pathwayId === 6 && winner.seq === 3) s.logs = markActed(winner, s.logs, 'Won trick after Swap Fate');
+      if (winner.pathwayId === 9 && (winner.seq === 4 || (winner.seq === 1 && winner.mods.addedDeckToBag))) s.logs = markActed(winner, s.logs, 'Won trick with Hermit foresight');
       if (winner.pathwayId === 11 && winner.seq === 3) s.logs = markActed(winner, s.logs, 'Won trick after False Lead');
       if (winner.pathwayId === 12 && winner.seq === 2 && winner.mods.degenerateTen) s.logs = markActed(winner, s.logs, 'Won trick after Degenerate sacrifice');
+      if (winner.pathwayId === 13 && winner.seq === 2) s.logs = markActed(winner, s.logs, 'Won trick with Pale Decree');
       if (winner.pathwayId === 17 && winner.seq === 6) s.logs = markActed(winner, s.logs, 'Won trick with Soul Assurer');
       if (winner.pathwayId === 4 && winner.seq === 6 && winPlay.card.rank <= 4) s.logs = markActed(winner, s.logs, 'Won trick with card ≤ 4');
       if (winner.pathwayId === 4 && (winner.seq === 3 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won distorted trick');
@@ -3192,7 +1364,7 @@ export default function App() {
   function resolveTrickReward(state, choice, guessedSuits = []) {
     let s = {
       ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch] })),
+      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag] })),
       deck: [...state.deck],
       grave: [...state.grave]
     };
@@ -3251,36 +1423,36 @@ export default function App() {
     // End-of-round Acting checks
     const maxHandLive = Math.max(...s.players.map(pl => pl.hand.length));
     for (const p of s.players) {
-      if (!p.pouchLostThisRound && !p.lostCardThisRound) p.safeRoundsCount = (p.safeRoundsCount || 0) + 1;
-      if (p.pathwayId === 0 && p.seq === 8 && !p.pouchLostThisRound) s.logs = markActed(p, s.logs, 'Survived round losing 0 Pouch cards');
-      if (p.pathwayId === 3 && p.seq === 4 && p.pouch.length >= 2) s.logs = markActed(p, s.logs, 'Held 2+ Mirror Traps in Pouch');
-      if (p.pathwayId === 8 && p.seq === 5 && p.safeRoundsCount >= 2) s.logs = markActed(p, s.logs, 'Ended 2 rounds without Hand/Pouch losses');
+      if (!p.bagLostThisRound && !p.lostCardThisRound) p.safeRoundsCount = (p.safeRoundsCount || 0) + 1;
+      if (p.pathwayId === 0 && p.seq === 8 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Survived round losing 0 Bag cards');
+      if (p.pathwayId === 3 && p.seq === 4 && p.bag.length >= 2) s.logs = markActed(p, s.logs, 'Held 2+ Mirror Traps in Bag');
+      if (p.pathwayId === 8 && p.seq === 5 && p.safeRoundsCount >= 2) s.logs = markActed(p, s.logs, 'Ended 2 rounds without Hand/Bag losses');
       if (p.pathwayId === 10 && (p.seq === 9 || p.seq === 8)) {
         const cnts = {};
         for (const c of p.hand) if (c.rank) cnts[c.rank] = (cnts[c.rank] || 0) + 1;
         if (Object.values(cnts).some(v => v >= 2)) s.logs = markActed(p, s.logs, 'Held a matching Number Pair');
       }
       if (p.pathwayId === 20 && p.seq === 2 && p.hand.length >= maxHandLive) s.logs = markActed(p, s.logs, 'Ended round with most Hand cards');
-      if (p.pathwayId === 1 && p.seq === 5 && !p.pouchLostThisRound && !p.lostCardThisRound) s.logs = markActed(p, s.logs, 'Took 0 Hand/Pouch losses');
+      if (p.pathwayId === 1 && p.seq === 5 && !p.bagLostThisRound && !p.lostCardThisRound) s.logs = markActed(p, s.logs, 'Took 0 Hand/Bag losses');
       if (p.pathwayId === 11 && p.seq === 9 && !p.targetedThisRound) s.logs = markActed(p, s.logs, 'Completed round untargeted');
-      if (p.pathwayId === 12 && p.seq === 7 && !p.pouchLostThisRound && !p.lostCardThisRound) s.logs = markActed(p, s.logs, 'Ended round without Hand/Pouch losses');
-      if (p.pathwayId === 11 && p.seq === 1 && (p.hand.length >= 5 || p.pouch.length >= 3)) s.logs = markActed(p, s.logs, 'Author Coincidence (5+ Hand or 3 Pouch)');
-      if (p.pathwayId === 8 && p.seq === 6 && !p.pouchLostThisRound) s.logs = markActed(p, s.logs, 'Lost 0 Pouch cards');
-      if (p.pathwayId === 14 && p.seq === 9 && p.pouch.length <= 1) s.logs = markActed(p, s.logs, 'Ended round with ≤1 Pouch card');
-      if (p.pathwayId === 14 && p.seq === 6 && !p.pouchLostThisRound) s.logs = markActed(p, s.logs, 'Survived round losing 0 Pouch cards');
-      if (p.pathwayId === 17 && p.seq === 5 && !p.pouchLostThisRound) s.logs = markActed(p, s.logs, 'Kept Pouch untouched');
+      if (p.pathwayId === 12 && p.seq === 7 && !p.bagLostThisRound && !p.lostCardThisRound) s.logs = markActed(p, s.logs, 'Ended round without Hand/Bag losses');
+      if (p.pathwayId === 11 && p.seq === 1 && (p.hand.length >= 5 || p.bag.length >= 3)) s.logs = markActed(p, s.logs, 'Author Coincidence (5+ Hand or 3 Bag)');
+      if (p.pathwayId === 8 && p.seq === 6 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Lost 0 Bag cards');
+      if (p.pathwayId === 14 && p.seq === 9 && p.bag.length <= 1) s.logs = markActed(p, s.logs, 'Ended round with ≤1 Bag card');
+      if (p.pathwayId === 14 && p.seq === 6 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Survived round losing 0 Bag cards');
+      if (p.pathwayId === 17 && p.seq === 5 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Kept Bag untouched');
       if (p.pathwayId === 18 && p.seq === 2 && p.hand.length >= 6) s.logs = markActed(p, s.logs, 'Ended round with 6+ Hand cards');
       if (p.pathwayId === 19 && p.seq === 5 && p.hand.length >= 4) s.logs = markActed(p, s.logs, 'Ended round with 4+ Hand cards');
-      if (p.pathwayId === 21 && p.seq === 9 && !p.pouchLostThisRound && p.pouch.length > 0) s.logs = markActed(p, s.logs, 'Cultivated Pouch untouched');
+      if (p.pathwayId === 21 && p.seq === 9 && !p.bagLostThisRound && p.bag.length > 0) s.logs = markActed(p, s.logs, 'Cultivated Bag untouched');
     }
 
     s.phase = 'ASCEND';
-    s.logs = addLog(s.logs, `Phase 3: Ascension Phase — spend Pouch ingredients to Ascend, or proceed to next round.`, 'info', `A${s.round}=`, { newPhase: true });
+    s.logs = addLog(s.logs, `Phase 5: Ascension Phase — spend Bag ingredients to Ascend, or proceed to next round.`, 'info', `A${s.round}=`, { newPhase: true });
 
     // AI Ascension check (once per turn — ascendedThisRound enforced inside performAscension)
     for (const p of s.players) {
       if (!p.isHuman && !p.mods.ascendLocked && !p.ascendedThisRound && p.seq > 0) {
-        const pool = p.mods.handAscend ? [...p.pouch, ...p.hand] : p.pouch;
+        const pool = p.mods.handAscend ? [...p.bag, ...p.hand] : p.bag;
         const subset = findValidAscensionSubset(pool, p.seq, p.mods);
         if (subset && (p.actingDone || p.hand.length >= 5 || p.seq <= 2)) {
           s = performAscension(s, p.id, subset.map(c => c.uid));
@@ -3294,7 +1466,7 @@ export default function App() {
   function performAscension(state, playerId, cardUids) {
     let s = {
       ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })),
+      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })),
       deck: [...state.deck],
       grave: [...state.grave]
     };
@@ -3305,21 +1477,21 @@ export default function App() {
       s.logs = addLog(s.logs, `${p.name} already ascended this turn — only one Ascension per turn.`, 'danger');
       return s;
     }
-    const pool = p.mods.handAscend ? [...p.pouch, ...p.hand] : p.pouch;
+    const pool = p.mods.handAscend ? [...p.bag, ...p.hand] : p.bag;
     const chosen = pool.filter(c => cardUids.includes(c.uid));
     const check = checkAscensionMath(chosen, p.seq, p.mods);
     if (!check.valid) return s;
 
-    // Emperor S9 Lawyer: if ascending using ±1 leeway, keep 1 used ingredient card in Pouch!
+    // Emperor S9 Lawyer: if ascending using ±1 leeway, keep 1 used ingredient card in Bag!
     const exactCheck = checkAscensionMath(chosen, p.seq, { ...p.mods, mathLeeway: 0 });
     const usedLeeway = !exactCheck.valid && !!p.mods.lawyerKeepOne;
     const keepCard = usedLeeway && chosen.length > 0 ? chosen[0] : null;
     const spentCards = keepCard ? chosen.filter(c => c.uid !== keepCard.uid) : chosen;
     const spentSet = new Set(spentCards.map(c => c.uid));
-    p.pouch = p.pouch.filter(c => !spentSet.has(c.uid));
+    p.bag = p.bag.filter(c => !spentSet.has(c.uid));
     p.hand = p.hand.filter(c => !spentSet.has(c.uid));
     s.grave.unshift(...spentCards);
-    if (keepCard) s.logs = addLog(s.logs, `LAWYER LOOPHOLE! ${p.name} kept ${cardShortName(keepCard)} in their Pouch!`, 'gold');
+    if (keepCard) s.logs = addLog(s.logs, `LAWYER LOOPHOLE! ${p.name} kept ${cardShortName(keepCard)} in their Bag!`, 'gold');
 
     const digested = p.actingDone;
     const oldSeq = p.seq;
@@ -3342,7 +1514,7 @@ export default function App() {
       const r = drawCardsFromDeck(s, 1);
       s.deck = r.deck; s.grave = r.grave;
       p.hand.push(...r.drawn);
-      const spentStr = formatSpentPouchCodes(spentCards, oldSeq, p.mods);
+      const spentStr = formatSpentBagCodes(spentCards, oldSeq, p.mods);
       const drawStr = r.drawn.map(c => '+' + cardCode(c)).join(',');
       s.logs = addLog(s.logs, `SAFE ASCENSION! ${p.name} digested Seq ${oldSeq} → Seq ${p.seq} (${PATHWAYS[p.pathwayId].seqs[p.seq].name}) and drew +1 card!`, 'emerald', `${pCode(p.id)}: @q${p.seq} (${spentStr}${drawStr ? ', ' + drawStr : ''})`);
     } else {
@@ -3350,7 +1522,7 @@ export default function App() {
         const cnt = Math.min(3, p.hand.length);
         if (p.hand.length < 3) p.skipNextTurn = true;
         s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: cnt, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '', reason: `Reckless (Undigested) Ascension to Seq ${p.seq} — choose ${cnt} Hand card(s) to discard.` };
-        const spentStrH = formatSpentPouchCodes(spentCards, oldSeq, p.mods);
+        const spentStrH = formatSpentBagCodes(spentCards, oldSeq, p.mods);
         s.logs = addLog(s.logs, `RECKLESS ASCENSION! ${p.name} advanced Undigested to Seq ${p.seq} — choose ${cnt} Hand card(s) to discard.`, 'danger', `${pCode(p.id)}: @q${p.seq}* (${spentStrH})`);
       } else {
         let dropped = 0;
@@ -3363,7 +1535,7 @@ export default function App() {
           s.grave.unshift(p.hand.splice(dIdx, 1)[0]);
           dropped++;
         }
-        const spentStrU = formatSpentPouchCodes(spentCards, oldSeq, p.mods);
+        const spentStrU = formatSpentBagCodes(spentCards, oldSeq, p.mods);
         s.logs = addLog(
           s.logs,
           `RECKLESS ASCENSION! ${p.name} advanced Undigested to Seq ${p.seq} and lost ${dropped} Hand card(s)${p.skipNextTurn ? ' (LOSES NEXT TURN!)' : ''}!`,
@@ -3468,7 +1640,7 @@ export default function App() {
               for (const c of s.centerDraft) {
                 let sc = c.type === 'major' ? 9 : (c.rank <= 10 ? c.rank : 6);
                 if (c.type === 'minor' && (c.rank <= p.seq || c.rank === 10)) {
-                  if (hDepth >= 2 && findValidAscensionSubset([...p.pouch, c], p.seq, p.mods)) sc += 30;
+                  if (hDepth >= 2 && findValidAscensionSubset([...p.bag, c], p.seq, p.mods)) sc += 30;
                   if (hDepth >= 3 && (c.rank === p.seq || c.rank === 10)) sc += 24;
                   if (hDepth >= 6 && c.rank === 1 && !p.hand.some(h => h.rank === 1)) sc += 26;
                 }
@@ -3608,7 +1780,7 @@ export default function App() {
                   if (c.type === 'major') return (s.trumpCard?.type === 'major' ? 14 : 4) + (c.majorId || 0) * 0.1;
                   let v = c.rank <= 10 ? c.rank : (c.rank === 14 ? 8 : 5);
                   if (tSuit && c.suit === tSuit && c.rank <= 10) v += 6;
-                  if (hDepth >= 4 && (c.rank <= currP.seq || c.rank === 10) && findValidAscensionSubset([...currP.pouch, c], currP.seq, currP.mods)) v -= 25;
+                  if (hDepth >= 4 && (c.rank <= currP.seq || c.rank === 10) && findValidAscensionSubset([...currP.bag, c], currP.seq, currP.mods)) v -= 25;
                   if (hDepth >= 6 && (c.rank === 1 || (c.rank === 10 && currP.seq <= 4))) v -= 32;
                   return v;
                 };
@@ -3728,36 +1900,36 @@ export default function App() {
     return human.hand.some(c => getCardSuit(c) === leadSuit);
   }, [human, leadSuit]);
 
-  const handleHumanPouchAdd = (card) => {
-    if (!game || game.phase !== 'POUCH_ADD') return;
-    const maxP = human.mods.maxPouch || 3;
-    if (human.pouch.length >= maxP) return;
+  const handleHumanBagAdd = (card) => {
+    if (!game || game.phase !== 'BAG_ADD') return;
+    const maxP = human.mods.maxBag || 3;
+    if (human.bag.length >= maxP) return;
     sfx.cardFlip();
     setGame(prev => {
       let s = {
         ...prev,
-        players: prev.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch] }))
+        players: prev.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag] }))
       };
       const h = s.players[0];
-      if (h.pouch.length >= (h.mods.maxPouch || 3)) return prev;
+      if (h.bag.length >= (h.mods.maxBag || 3)) return prev;
       h.hand = h.hand.filter(c => c.uid !== card.uid);
-      h.pouch.push(card);
-      s.logs = addLog(s.logs, `You tucked ${cardShortName(card)} into your Pouch (${h.pouch.length}/${h.mods.maxPouch || 3}).`, 'info', `#1: +/${cardCode(card)}`);
+      h.bag.push(card);
+      s.logs = addLog(s.logs, `You tucked ${cardShortName(card)} into your Bag (${h.bag.length}/${h.mods.maxBag || 3}).`, 'info', `#1: +/${cardCode(card)}`);
       return s;
     });
   };
 
-  const handleHumanPouchDiscard = (card) => {
-    if (!game || game.phase !== 'POUCH_ADD') return;
+  const handleHumanBagDiscard = (card) => {
+    if (!game || game.phase !== 'BAG_ADD') return;
     sfx.cardFlip();
     setGame(prev => {
       let s = {
         ...prev,
-        players: prev.players.map(p => ({ ...p, pouch: [...p.pouch] })),
+        players: prev.players.map(p => ({ ...p, bag: [...p.bag] })),
         grave: [card, ...prev.grave]
       };
-      s.players[0].pouch = s.players[0].pouch.filter(c => c.uid !== card.uid);
-      s.logs = addLog(s.logs, `Discarded ${cardShortName(card)} from your Pouch to the Grave.`, 'muted', `#1: -/${cardCode(card)}`);
+      s.players[0].bag = s.players[0].bag.filter(c => c.uid !== card.uid);
+      s.logs = addLog(s.logs, `Discarded ${cardShortName(card)} from your Bag to the Grave.`, 'muted', `#1: -/${cardCode(card)}`);
       return s;
     });
   };
@@ -3787,32 +1959,32 @@ export default function App() {
       const pw = PATHWAYS[card.majorId];
       return `Event: ${pw?.chaosDesc || ''} (Recycle +${card.majorId} Grave→Deck)`;
     }
-    const suitAction = card.suit === 'swords' ? 'Destroy 1 opponent Pouch card'
+    const suitAction = card.suit === 'swords' ? 'Destroy 1 opponent Bag card'
       : card.suit === 'wands' ? 'Force 1 opponent discard'
       : card.suit === 'pentacles' ? 'Draw 1 card'
       : 'Take top Grave card';
     let cardAction = '';
     if (card.rank === 14) cardAction = `Reveal opponent Hand & steal 1 ${SUIT_META[card.suit]?.name}`;
     else if (card.rank === 13) cardAction = 'Block an incoming discard (Wand)';
-    else if (card.rank === 12) cardAction = 'Block an incoming Pouch attack (Sword)';
-    else if (card.rank === 11) cardAction = 'Pouch Trap — counter-steal 1 card when hit by Sword';
-    else if (card.rank === 10) cardAction = 'Overrides Trump Suit; Wildcard (1–9) in Pouch';
+    else if (card.rank === 12) cardAction = 'Block an incoming Bag attack (Sword)';
+    else if (card.rank === 11) cardAction = 'Bag Trap — counter-steal 1 card when hit by Sword';
+    else if (card.rank === 10) cardAction = 'Overrides Trump Suit; Wildcard (1–9) in Bag';
     else if (card.rank === 1) cardAction = 'Beats 10 of same Suit';
     return cardAction ? `Suit Action: ${suitAction} • Card Action: ${cardAction}` : `Suit Action: ${suitAction}`;
   };
 
   const handleHumanCardClick = (card) => {
-    if (!game || game.pendingInteraction) return;
+    if (!game || game.spectatorMode || game.pendingInteraction) return;
     setSelectedHandUid(prev => (prev === card.uid ? null : card.uid));
   };
 
   const executeHumanCardAction = (card, actionType) => {
-    if (!game || game.pendingInteraction || !card) return;
+    if (!game || game.spectatorMode || game.pendingInteraction || !card) return;
     setSelectedHandUid(null);
     const activeOpps = game.players.filter(o => !o.isHuman && !o.skippedThisRound);
 
-    if (actionType === 'pouch') {
-      handleHumanPouchAdd(card);
+    if (actionType === 'bag') {
+      handleHumanBagAdd(card);
       return;
     }
     if (actionType === 'instant_chaos' && card.type === 'major') {
@@ -3830,7 +2002,7 @@ export default function App() {
         setGame(prev => ({ ...prev, pendingInteraction: { type: 'TARGET_INSTANT_FACE', card } }));
       } else {
         setGame(prev => {
-          let s = { ...prev, players: prev.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })), deck: [...prev.deck], grave: [...prev.grave] };
+          let s = { ...prev, players: prev.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })), deck: [...prev.deck], grave: [...prev.grave] };
           s.players[0].hand = s.players[0].hand.filter(c => c.uid !== card.uid);
           s.logs = addLog(s.logs, `INSTANT! You cast ${cardShortName(card)}.`, 'emerald', instantCastCode(s.players[0], cardCode(card)));
           applyInstantFaceSuitAction(s, s.players[0], null, card);
@@ -3853,7 +2025,7 @@ export default function App() {
   };
 
   const handleHumanAbility = () => {
-    if (!game || !human || human.abilityUsed || game.pendingInteraction) return;
+    if (!game || game.spectatorMode || !human || human.abilityUsed || game.pendingInteraction) return;
     const seqObj = PATHWAYS[human.pathwayId]?.seqs[human.seq];
     const needsTarget = seqObj && TARGETED_ABILITY_TAGS.has(seqObj.tag);
     const activeOpps = game.players.filter(o => !o.isHuman && !o.skippedThisRound);
@@ -3893,7 +2065,7 @@ export default function App() {
       let s = {
         ...prev,
         pendingInteraction: null,
-        players: prev.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch], mods: { ...p.mods } })),
+        players: prev.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })),
         deck: [...prev.deck],
         grave: [...prev.grave],
         roundMods: { ...prev.roundMods }
@@ -3941,7 +2113,7 @@ export default function App() {
         }
         sfx.shieldBlock();
         s.players[0].hand = s.players[0].hand.filter(c => c.uid !== blockCard.uid);
-        if (attackType === 'sword') s.players[0].mods.pouchImmune = true;
+        if (attackType === 'sword') s.players[0].mods.bagImmune = true;
         if (attackType === 'wand') s.players[0].mods.handImmune = true;
         s.logs = addLog(s.logs, `INTERRUPT! You played ${cardShortName(blockCard)} to cancel ${s.players[attackerId]?.name}'s ${attackType}!`, 'emerald', instantCastCode(s.players[0], cardCode(blockCard), `block ${pCode(attackerId)}`));
         applyInstantFaceSuitAction(s, s.players[0], s.players[attackerId], blockCard);
@@ -4116,6 +2288,8 @@ export default function App() {
         performAscension={performAscension}
         markActed={markActed}
         exportLogsToNetlist={exportLogsToNetlist}
+        dispatchNetlistCommand={dispatchNetlistCommand}
+        hasActiveGame={!!game}
       />
     );
   }
@@ -4647,7 +2821,7 @@ export default function App() {
   }
 
   // ============================================================================
-  // 8D. AI EVALUATION SIMULATOR (0% EXPLORATION • FROZEN WEIGHTS • PURE STATS)
+  // 8D. AI EVALUATION SIMULATOR (UNIFIED NETLIST ENGINE • 100% REPRODUCIBLE)
   // ============================================================================
   const runSimBatch = (rawCount) => {
     if (simRunning) return;
@@ -4656,35 +2830,27 @@ export default function App() {
     stopSimRef.current = false;
     setSimProgress({ done: 0, total: count });
     let done = 0;
-    const chunkSize = 20;
+    const chunkSize = 10;
 
-    const parseBrainOpt = (val) => {
-      if (val === 'nn_large' || val === 'nn_hard' || val === 'nn_ascent') return { type: 'nn_large', depth: 5 };
-      if (val === 'nn_medium' || val === 'nn_tabula') return { type: 'nn_medium', depth: 5 };
-      if (val === 'nn_small' || val === 'nn_easy') return { type: 'nn_small', depth: 5 };
-      const d = Number(val.split('_')[1]) || 5;
-      return { type: 'heuristic', depth: d };
+    const activeBrains = simSeatBrains.slice(0, simPlayerCount);
+    const nnBank = {
+      nnSmall: nnSmallRef.current,
+      nnMedium: nnMediumRef.current,
+      nnLarge: nnLargeRef.current
     };
-    const seatCfgs = simSeatBrains.slice(0, simPlayerCount).map(parseBrainOpt);
-    const evalSmall = nnSmallRef.current;
-    const evalMedium = nnMediumRef.current;
-    const evalLarge = nnLargeRef.current;
+    const capRounds = Math.max(10, Number(roundLimit) || 75);
 
     const stepChunk = () => {
       const results = [];
       for (let i = 0; i < chunkSize && done < count && !stopSimRef.current; i++, done++) {
-        const res = runHeadlessGame({
+        const gameSeed = freshGameSeed();
+        const res = runUnifiedSimGame({
           playerCount: simPlayerCount,
+          seatBrains: activeBrains,
+          nnBank,
           handLimitMode,
-          seatConfigs: seatCfgs,
-          nnSmall: evalSmall,
-          nnEasy: evalSmall,
-          nnMedium: evalMedium,
-          nnLarge: evalLarge,
-          nn: evalSmall,
-          lookaheadDepth: ascentLookaheadDepth,
-          training: false,
-          maxRounds: Math.max(10, Number(roundLimit) || 75)
+          seed: gameSeed,
+          maxRounds: capRounds
         });
         results.push(res);
       }
@@ -4700,6 +2866,13 @@ export default function App() {
         next.records = [...(prev.records || [])];
         for (const r of results) {
           next.records.push({
+            gameIndex: next.games + 1,
+            seed: r.seed,
+            playerCount: r.playerCount,
+            seatBrains: r.seatBrains,
+            handLimitMode: r.handLimitMode,
+            pathways: r.finalSeqs.map(fs => fs.pathwayId),
+            steps: r.steps,
             winnerId: r.winnerId,
             isDraw: !!r.isDraw,
             wonBySeq0: !!r.wonBySeq0,
@@ -4708,7 +2881,7 @@ export default function App() {
             digested: r.digestedAscends || 0,
             undigested: r.undigestedAscends || 0,
             handAvg: r.samples > 0 ? r.avgHandSum / r.samples : 0,
-            pouchAvg: r.samples > 0 ? r.avgPouchSum / r.samples : 0,
+            bagAvg: r.samples > 0 ? r.avgBagSum / r.samples : 0,
             graveAvg: r.samples > 0 ? r.avgGraveSum / r.samples : 0,
             players: r.finalSeqs
           });
@@ -4723,7 +2896,7 @@ export default function App() {
           next.mentalBreaks += r.mentalBreaks;
           if (r.samples > 0) {
             next.handSum += r.avgHandSum / r.samples;
-            next.pouchSum += r.avgPouchSum / r.samples;
+            next.bagSum += r.avgBagSum / r.samples;
             next.graveSum += r.avgGraveSum / r.samples;
             next.deckSum += r.avgDeckSum / r.samples;
           }
@@ -4778,7 +2951,7 @@ export default function App() {
     // Build exact 506-game schedule per seed: all 253 pairs (0 <= i <= j < 22) played twice (P1=i vs P2=j, then P1=j vs P2=i) with SAME deck seed!
     const schedule = [];
     for (let sIdx = 0; sIdx < seedsN; sIdx++) {
-      const seedVal = Math.floor(Math.random() * 2147483647);
+      const seedVal = Math.floor(Math.random() * 2147483647) || 1;
       for (let i = 0; i < 22; i++) {
         for (let j = i; j < 22; j++) {
           schedule.push({ p1: i, p2: j, seed: seedVal });
@@ -4787,43 +2960,31 @@ export default function App() {
       }
     }
 
-    const parseBrainOpt = (val) => {
-      if (val === 'nn_large' || val === 'nn_hard' || val === 'nn_ascent') return { type: 'nn_large', depth: 5 };
-      if (val === 'nn_medium' || val === 'nn_tabula') return { type: 'nn_medium', depth: 5 };
-      if (val === 'nn_small' || val === 'nn_easy') return { type: 'nn_small', depth: 5 };
-      const d = Number(val.split('_')[1]) || 5;
-      return { type: 'heuristic', depth: d };
+    const rrBrains = [simP1Brain, simP2Brain];
+    const nnBank = {
+      nnSmall: nnSmallRef.current,
+      nnMedium: nnMediumRef.current,
+      nnLarge: nnLargeRef.current
     };
-    const p1Cfg = parseBrainOpt(simP1Brain);
-    const p2Cfg = parseBrainOpt(simP2Brain);
-    const evalSmall = nnSmallRef.current;
-    const evalMedium = nnMediumRef.current;
-    const evalLarge = nnLargeRef.current;
+    const capRounds = Math.max(10, Number(roundLimit) || 75);
 
     const total = schedule.length; // 506 * seedsN
     let cursor = 0;
-    const chunkSize = 22;
+    const chunkSize = 11;
     setRrProgress({ done: 0, total });
 
     const stepRR = () => {
       const batchRes = [];
       for (let k = 0; k < chunkSize && cursor < total && !stopRrRef.current; k++, cursor++) {
         const match = schedule[cursor];
-        const res = runHeadlessGame({
+        const res = runUnifiedSimGame({
           playerCount: 2,
+          seatBrains: rrBrains,
+          nnBank,
           handLimitMode,
-          p1Config: p1Cfg,
-          p2Config: p2Cfg,
-          nnSmall: evalSmall,
-          nnEasy: evalSmall,
-          nnMedium: evalMedium,
-          nnLarge: evalLarge,
-          nn: evalSmall,
-          lookaheadDepth: ascentLookaheadDepth,
-          training: false,
-          fixedPathways: [match.p1, match.p2],
+          pathways: [match.p1, match.p2],
           seed: match.seed,
-          maxRounds: Math.max(10, Number(roundLimit) || 75)
+          maxRounds: capRounds
         });
         batchRes.push(res);
       }
@@ -4838,6 +2999,13 @@ export default function App() {
         next.records = [...(prev.records || [])];
         for (const r of batchRes) {
           next.records.push({
+            gameIndex: next.games + 1,
+            seed: r.seed,
+            playerCount: 2,
+            seatBrains: r.seatBrains,
+            handLimitMode: r.handLimitMode,
+            pathways: r.finalSeqs.map(fs => fs.pathwayId),
+            steps: r.steps,
             winnerId: r.winnerId,
             isDraw: !!r.isDraw,
             wonBySeq0: !!r.wonBySeq0,
@@ -4846,7 +3014,7 @@ export default function App() {
             digested: r.digestedAscends || 0,
             undigested: r.undigestedAscends || 0,
             handAvg: r.samples > 0 ? r.avgHandSum / r.samples : 0,
-            pouchAvg: r.samples > 0 ? r.avgPouchSum / r.samples : 0,
+            bagAvg: r.samples > 0 ? r.avgBagSum / r.samples : 0,
             graveAvg: r.samples > 0 ? r.avgGraveSum / r.samples : 0,
             players: r.finalSeqs
           });
@@ -4918,7 +3086,7 @@ export default function App() {
   const resetSimStatsOnly = () => {
     setSimStats({
       games: 0, nnWins: 0, draws: 0, seq0Wins: 0, comebacks: 0, totalRounds: 0, digested: 0, undigested: 0, records: [],
-      mentalBreaks: 0, handSum: 0, pouchSum: 0, graveSum: 0, deckSum: 0,
+      mentalBreaks: 0, handSum: 0, bagSum: 0, graveSum: 0, deckSum: 0,
       suitCounts: { swords: 0, wands: 0, pentacles: 0, cups: 0 },
       chaosCounts: {},
       pathwayStats: makeEmptyPathwayStats(),
@@ -4974,6 +3142,8 @@ export default function App() {
         showPathwayFilter={showPathwayFilter}
         setShowPathwayFilter={setShowPathwayFilter}
         startWatchMatch={startWatchMatch}
+        openReplayWithNetlist={openReplayWithNetlist}
+        nnBank={{ nnSmall: nnSmallRef.current, nnMedium: nnMediumRef.current, nnLarge: nnLargeRef.current }}
       />
     );
   }
@@ -5059,7 +3229,7 @@ export default function App() {
       setShowGrave={setShowGrave}
       handleHumanDraft={handleHumanDraft}
       handleHumanCardClick={handleHumanCardClick}
-      handleHumanPouchDiscard={handleHumanPouchDiscard}
+      handleHumanBagDiscard={handleHumanBagDiscard}
       handleInterruptDecision={handleInterruptDecision}
       toggleAscendCard={toggleAscendCard}
       logViewMode={logViewMode}
@@ -5074,6 +3244,7 @@ export default function App() {
       handleHumanAbility={handleHumanAbility}
       historySavedToast={historySavedToast}
       handLimitMode={handLimitMode}
+      dispatchNetlistCommand={dispatchNetlistCommand}
     />
   );
 }

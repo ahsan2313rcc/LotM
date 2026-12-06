@@ -122,7 +122,7 @@ function roundKeyFromHeader(headerOrCode) {
 }
 
 // Formats spent Bag cards for Ascension netlist, showing exact 1–9 wildcard value used by any 10 (e.g. -/P10=4)
-function formatSpentPouchCodes(spentCards, targetSeq, mods = {}) {
+function formatSpentBagCodes(spentCards, targetSeq, mods = {}) {
   const fixedSum = spentCards.reduce((acc, c) => {
     const isWild = c.rank === 10 || (c.rank === 1 && mods.astronomerWild);
     return acc + (isWild ? 0 : (c.rank || 0));
@@ -212,7 +212,7 @@ function parseNetlistToFrames(rawText) {
 
   const cloneState = () => ({
     ...state,
-    players: state.players.map(p => ({ ...p, hand: [...p.hand], pouch: [...p.pouch] })),
+    players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag] })),
     centerDraft: [...state.centerDraft],
     trickPlays: [...state.trickPlays],
     grave: [...state.grave],
@@ -242,7 +242,7 @@ function parseNetlistToFrames(rawText) {
         digested: false,
         inactive: false,
         hand: [],
-        pouch: []
+        bag: []
       });
     }
     if (pathwayId !== null && pathwayId !== undefined) state.players[id].pathwayId = pathwayId;
@@ -312,19 +312,19 @@ function parseNetlistToFrames(rawText) {
         continue;
       }
       // Bag swap with card ids: #1/B(S7)↔#2/B(C3) (legacy /P accepted)
-      const pouchSwap = item.match(/^#(\d+)\/[BP]\(([SWPC](?:10|[1-9]|[PNQK])|X\d+)\)↔#(\d+)\/[BP]\(([SWPC](?:10|[1-9]|[PNQK])|X\d+)\)$/);
-      if (pouchSwap) {
-        const a = ensurePlayer(parseInt(pouchSwap[1], 10), null);
-        const b = ensurePlayer(parseInt(pouchSwap[3], 10), null);
-        const aCard = removeCardByCode(a.pouch, pouchSwap[2]) || parseCardCode(pouchSwap[2]);
-        const bCard = removeCardByCode(b.pouch, pouchSwap[4]) || parseCardCode(pouchSwap[4]);
-        if (bCard) a.pouch.push(bCard);
-        if (aCard) b.pouch.push(aCard);
+      const bagSwap = item.match(/^#(\d+)\/[BP]\(([SWPC](?:10|[1-9]|[PNQK])|X\d+)\)↔#(\d+)\/[BP]\(([SWPC](?:10|[1-9]|[PNQK])|X\d+)\)$/);
+      if (bagSwap) {
+        const a = ensurePlayer(parseInt(bagSwap[1], 10), null);
+        const b = ensurePlayer(parseInt(bagSwap[3], 10), null);
+        const aCard = removeCardByCode(a.bag, bagSwap[2]) || parseCardCode(bagSwap[2]);
+        const bCard = removeCardByCode(b.bag, bagSwap[4]) || parseCardCode(bagSwap[4]);
+        if (bCard) a.bag.push(bCard);
+        if (aCard) b.bag.push(aCard);
         continue;
       }
       // Legacy bag swap without cards: #1/B↔#2/B or #1/P↔#2/P
-      const pouchSwapBare = item.match(/^#(\d+)\/[BP]↔#(\d+)\/[BP]$/);
-      if (pouchSwapBare) continue;
+      const bagSwapBare = item.match(/^#(\d+)\/[BP]↔#(\d+)\/[BP]$/);
+      if (bagSwapBare) continue;
       // Hand exchange with cards: #1↔#2 H(S7↔C3)
       const handSwap2 = item.match(/^#(\d+)↔#(\d+)\s*H\(([SWPC](?:10|[1-9]|[PNQK])|X\d+)↔([SWPC](?:10|[1-9]|[PNQK])|X\d+)\)$/);
       if (handSwap2) {
@@ -347,26 +347,26 @@ function parseNetlistToFrames(rawText) {
         if (c) poor.hand.push(c);
         continue;
       }
-      // Judgement return pouch→hand: -/S7>+S7
+      // Judgement return bag→hand: -/S7>+S7
       const retPH = item.match(/^\-\/([SWPC](?:10|[1-9]|[PNQK])|X\d+)>\+([SWPC](?:10|[1-9]|[PNQK])|X\d+)$/);
       if (retPH && pl) {
-        const rem = removeCardByCode(pl.pouch, retPH[1]) || parseCardCode(retPH[1]);
+        const rem = removeCardByCode(pl.bag, retPH[1]) || parseCardCode(retPH[1]);
         if (rem) pl.hand.push(rem);
         continue;
       }
       // Paper Figurine bag↔hand: /B↔H(S7↔C3) (legacy /P↔H)
       const fig = item.match(/^\/[BP]↔H\(([SWPC](?:10|[1-9]|[PNQK])|X\d+)↔([SWPC](?:10|[1-9]|[PNQK])|X\d+)\)$/);
       if (fig && pl) {
-        const fromP = removeCardByCode(pl.pouch, fig[1]) || parseCardCode(fig[1]);
+        const fromP = removeCardByCode(pl.bag, fig[1]) || parseCardCode(fig[1]);
         const fromH = removeCardByCode(pl.hand, fig[2]) || parseCardCode(fig[2]);
-        if (fromH) pl.pouch.push(fromH);
+        if (fromH) pl.bag.push(fromH);
         if (fromP) pl.hand.push(fromP);
         continue;
       }
-      // Deterministic moon pouch rewrite: /~(S7,C2)
+      // Deterministic moon bag rewrite: /~(S7,C2)
       const moonAssign = item.match(/^\/~\(([^\)]*)\)$/);
       if (moonAssign && pl) {
-        pl.pouch = moonAssign[1].split(',').map(x => parseCardCode(x.trim())).filter(Boolean);
+        pl.bag = moonAssign[1].split(',').map(x => parseCardCode(x.trim())).filter(Boolean);
         continue;
       }
       // Mental break marker
@@ -378,7 +378,7 @@ function parseNetlistToFrames(rawText) {
       if (/^(rotL|all \+1|all \-\/[BP]|opps \-\/[BP]>\+H|inv|noT|immAll|noSuit|WAR|reboot|imm|\+3|\+\/[BP]|T=S|!forbid\([^)]+\))$/.test(item)) {
         continue;
       }
-      // Bare pouch shuffle marker without assignment
+      // Bare bag shuffle marker without assignment
       if (item === '/~') continue;
 
       // Deck/grave peek swap: k^S6↔g_C3
@@ -396,7 +396,7 @@ function parseNetlistToFrames(rawText) {
         continue;
       }
 
-      // Match individual card ops inside item (+S6, +X2g, -W7s, -/P10=4, -/Cs pouch-steal, +/C4)
+      // Match individual card ops inside item (+S6, +X2g, -W7s, -/P10=4, -/Cs bag-steal, +/C4)
       const ops = item.match(/(\+\/|\-\/|\+|\-)([SWPC](?:10|[1-9]|[PNQK])|X\d+)(g|s|=\d+)?/g) || [];
       for (const op of ops) {
         const m = op.match(/^(\+\/|\-\/|\+|\-)([SWPC](?:10|[1-9]|[PNQK])|X\d+)(g|s|=\d+)?$/);
@@ -404,9 +404,9 @@ function parseNetlistToFrames(rawText) {
         const [, sign, code, suf] = m;
         if (sign === '+/') {
           removeCardByCode(pl.hand, code);
-          addUniqueCard(pl.pouch, code);
+          addUniqueCard(pl.bag, code);
         } else if (sign === '-/') {
-          const rem = removeCardByCode(pl.pouch, code) || parseCardCode(code);
+          const rem = removeCardByCode(pl.bag, code) || parseCardCode(code);
           if (suf === 's' && defaultSeat) {
             const thief = ensurePlayer(defaultSeat, null);
             if (rem) thief.hand.push(rem);
@@ -445,7 +445,7 @@ function parseNetlistToFrames(rawText) {
     const rM = line.match(/^R(\d+)=(?:\s*\(([^)]*)\))?$/);
     if (rM) {
       state.round = parseInt(rM[1], 10);
-      state.phase = 'POUCH';
+      state.phase = 'BAG';
       state.phaseHeader = line;
       state.trickPlays = [];
       state.centerDraft = [];
@@ -456,7 +456,7 @@ function parseNetlistToFrames(rawText) {
           pl.inactive = true;
         }
       }
-      state.banner = `Round ${state.round} — Phase 1: Pouch Management`;
+      state.banner = `Round ${state.round} — Phase 1: Bag Management`;
       pushFrame(line, state.banner);
       continue;
     }
@@ -685,10 +685,10 @@ function parseNetlistToFrames(rawText) {
           pushFrame(tok, desc);
           continue;
         }
-        // Pouch add/discard +/C or -/C
+        // Bag add/discard +/C or -/C
         if (/^(\+\/|\-\/)/.test(body)) {
           applyEffectString(body, seat);
-          state.banner = `${pl.name} Pouch: ${body}`;
+          state.banner = `${pl.name} Bag: ${body}`;
           desc = state.banner;
           pushFrame(tok, desc);
           continue;
@@ -767,7 +767,7 @@ export {
   fogPrivateOps,
   fogNetlistAction,
   fogNetlistText,
-  formatSpentPouchCodes,
+  formatSpentBagCodes,
   parseCardCode,
   splitTopLevelActions,
   parseNetlistToFrames,

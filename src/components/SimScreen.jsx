@@ -1,6 +1,9 @@
-import { Sparkles, Play, X, Shuffle, Trophy, RotateCcw, Eye } from 'lucide-react';
+import { useState } from 'react';
+import { Sparkles, Play, X, Shuffle, Trophy, RotateCcw, Eye, Terminal, ChevronLeft, ChevronRight } from 'lucide-react';
 import { PATHWAYS, ROMAN, SUITS, SUIT_META } from '../data/constants.js';
+import { runNetlistAIMatch, formatBrainLabel } from '../engine/aiPolicy.js';
 import { SuitIcon } from './SuitIcon.jsx';
+import { NetlistSimViewer } from './NetlistSimViewer.jsx';
 
 export function SimScreen(props) {
   const {
@@ -48,11 +51,57 @@ export function SimScreen(props) {
     setRrSeedsCount,
     showPathwayFilter,
     setShowPathwayFilter,
-    startWatchMatch
+    startWatchMatch,
+    openReplayWithNetlist,
+    nnBank
   } = props;
+
+const [inspectGameCfg, setInspectGameCfg] = useState(null);
+const [gameFilterMode, setGameFilterMode] = useState('all');
+const [gameSearch, setGameSearch] = useState('');
+const [gamePage, setGamePage] = useState(0);
+
+const openRecordInNetlist = (rec) => {
+  setInspectGameCfg({
+    reqId: Date.now() + Math.random(),
+    seed: rec.seed,
+    playerCount: rec.playerCount || rec.players?.length || 2,
+    seatBrains: rec.seatBrains || simSeatBrains,
+    pathways: rec.pathways || rec.players?.map(p => p.pathwayId) || null,
+    handLimitMode: rec.handLimitMode || handLimitMode
+  });
+  setSimSubTab('netlist');
+};
+
+const openRecordInVisualReplay = (rec) => {
+  if (!openReplayWithNetlist) return;
+  const pc = rec.playerCount || rec.players?.length || 2;
+  const br = rec.seatBrains || simSeatBrains;
+  const pw = rec.pathways || rec.players?.map(p => p.pathwayId) || null;
+  const m = runNetlistAIMatch({
+    playerCount: pc,
+    seatBrains: br,
+    pathways: pw,
+    nnBank,
+    seed: rec.seed,
+    handLimitMode: rec.handLimitMode || handLimitMode,
+    maxRounds: Math.max(10, Number(roundLimit) || 75),
+    maxSteps: 1600
+  });
+  const text = [
+    `// LoTM Unified Netlist Match (seed=${m.seed}, players=${pc})`,
+    m.initialSnapshot,
+    '',
+    '// Command & Output Stream',
+    ...m.frames.map(f => `[#${f.stepNum} R${f.round} ${f.phase}${f.pendingType ? ':' + f.pendingType : ''}] CMD: ${f.chosenCmd}  =>  ${f.outNetlist.join(' | ') || '(phase advance)'}`)
+  ].join('\n');
+  const title = `Sim Game #${rec.gameIndex || '?'} (seed=${rec.seed}) — ${(pw || []).map(id => PATHWAYS[id]?.arcana || id).join(' vs ')}`;
+  openReplayWithNetlist(text, title);
+};
 
 const nn = getActiveNN();
 const isRR = simSubTab === 'rr';
+const isNetlistView = simSubTab === 'netlist';
 const rawStats = isRR ? rrStats : simStats;
 const isFiltered = selectedPathwayFilter.size < 22;
 
@@ -62,7 +111,7 @@ if (isFiltered && rawStats.records) {
   const fPs = makeEmptyPathwayStats();
   const fMat = isRR ? makeEmptyMatrix() : null;
   let games = 0, nnWins = 0, p1Wins = 0, p2Wins = 0, draws = 0, seq0Wins = 0, totalRounds = 0, comebacks = 0;
-  let digested = 0, undigested = 0, handSum = 0, pouchSum = 0, graveSum = 0;
+  let digested = 0, undigested = 0, handSum = 0, bagSum = 0, graveSum = 0;
 
   for (const rec of rawStats.records) {
     if (!rec.players.every(pl => selectedPathwayFilter.has(pl.pathwayId))) continue;
@@ -71,7 +120,7 @@ if (isFiltered && rawStats.records) {
     digested += rec.digested;
     undigested += rec.undigested;
     handSum += rec.handAvg;
-    pouchSum += rec.pouchAvg;
+    bagSum += rec.bagAvg;
     graveSum += rec.graveAvg;
     if (rec.wonBySeq0) seq0Wins++;
     if (rec.comebackWin) comebacks++;
@@ -115,7 +164,7 @@ if (isFiltered && rawStats.records) {
   }
   activeStats = {
     seedsDone: rawStats.seedsDone, games, nnWins, p1Wins, p2Wins, draws, seq0Wins,
-    totalRounds, comebacks, digested, undigested, handSum, pouchSum, graveSum,
+    totalRounds, comebacks, digested, undigested, handSum, bagSum, graveSum,
     pathwayStats: fPs, matrix: fMat
   };
 }
@@ -181,11 +230,14 @@ const sortArrow = (k) => tableSortKey === k ? (tableSortDir === 'desc' ? ' ↓' 
                 <h1 className="text-2xl font-serif font-bold text-amber-100">AI Balance Simulator & 22×22 Round Robin</h1>
               </div>
               <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-white/10">
-                <button onClick={() => setSimSubTab('sim')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${!isRR ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                <button onClick={() => setSimSubTab('sim')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${!isRR && !isNetlistView ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
                   Matchup Simulator
                 </button>
                 <button onClick={() => setSimSubTab('rr')} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${isRR ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}`}>
                   22×22 Round Robin (506g/seed)
+                </button>
+                <button onClick={() => setSimSubTab('netlist')} className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 ${isNetlistView ? 'bg-indigo-600 text-white' : 'text-indigo-200 hover:bg-slate-800'}`}>
+                  <Terminal className="w-3.5 h-3.5" /> Netlist-Only Viewer
                 </button>
               </div>
             </div>
@@ -244,43 +296,52 @@ const sortArrow = (k) => tableSortKey === k ? (tableSortDir === 'desc' ? ' ↓' 
                   </select>
                 </label>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <label className="flex items-center gap-1.5">
-                  <span className="text-slate-400 font-semibold">Games:</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="50000"
-                    value={simBatchSize}
-                    onChange={e => setSimBatchSize(e.target.value)}
-                    disabled={simRunning}
-                    className="w-24 bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1.5 text-emerald-300 font-bold outline-none focus:border-emerald-300"
-                  />
-                </label>
-                <button
-                  disabled={simRunning}
-                  onClick={() => runSimBatch(simBatchSize)}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5"
-                >
-                  <Play className="w-3.5 h-3.5" /> Run {Math.max(1, Number(simBatchSize) || 1000)} Games
-                </button>
-                <button
-                  disabled={simRunning || typeof startWatchMatch !== 'function'}
-                  onClick={() => startWatchMatch(simSeatBrains[0], simSeatBrains[1])}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5"
-                  title="Live-spectate one game; save netlist for Replay when it ends"
-                >
-                  <Eye className="w-3.5 h-3.5" /> Watch 1 Match
-                </button>
-                {simRunning && (
+              {!isNetlistView && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-slate-400 font-semibold">Games:</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="50000"
+                      value={simBatchSize}
+                      onChange={e => setSimBatchSize(e.target.value)}
+                      disabled={simRunning}
+                      className="w-24 bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1.5 text-emerald-300 font-bold outline-none focus:border-emerald-300"
+                    />
+                  </label>
                   <button
-                    onClick={() => { stopSimRef.current = true; }}
-                    className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
+                    disabled={simRunning}
+                    onClick={() => runSimBatch(simBatchSize)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5"
                   >
-                    Stop
+                    <Play className="w-3.5 h-3.5" /> Run {Math.max(1, Number(simBatchSize) || 1000)} Games
                   </button>
-                )}
-              </div>
+                  <button
+                    disabled={simRunning || typeof startWatchMatch !== 'function'}
+                    onClick={() => startWatchMatch(simSeatBrains[0], simSeatBrains[1])}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5"
+                    title="Live-spectate one game; save netlist for Replay when it ends"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Watch 1 Match
+                  </button>
+                  <button
+                    onClick={() => setSimSubTab('netlist')}
+                    className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs flex items-center gap-1.5"
+                    title="Run and inspect an AI match purely via Netlist commands, options, phases, and board snapshots"
+                  >
+                    <Terminal className="w-3.5 h-3.5" /> Netlist-Only Match
+                  </button>
+                  {simRunning && (
+                    <button
+                      onClick={() => { stopSimRef.current = true; }}
+                      className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
+                    >
+                      Stop
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-2xl border border-amber-500/40 bg-[#13111f] p-4 flex flex-wrap items-center justify-between gap-3">
@@ -361,6 +422,18 @@ const sortArrow = (k) => tableSortKey === k ? (tableSortDir === 'desc' ? ' ↓' 
             </div>
           )}
 
+          {isNetlistView ? (
+            <NetlistSimViewer
+              playerCount={simPlayerCount}
+              seatBrains={simSeatBrains}
+              handLimitMode={handLimitMode}
+              roundLimit={roundLimit}
+              nnBank={nnBank}
+              openReplayWithNetlist={openReplayWithNetlist}
+              inspectConfig={inspectGameCfg}
+            />
+          ) : (
+          <>
           {/* KPI STRIP */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <div className="p-3 rounded-xl bg-[#141220] border border-white/10">
@@ -403,7 +476,7 @@ const sortArrow = (k) => tableSortKey === k ? (tableSortDir === 'desc' ? ' ↓' 
             <div className="p-3 rounded-xl bg-[#141220] border border-white/10">
               <div className="text-[10px] uppercase text-slate-400 font-bold">Digested / Zones</div>
               <div className="text-sm font-bold text-amber-200 mt-0.5">{isRR ? `22×22 Paired` : `${digestPct}% Digested`}</div>
-              <div className="text-[10px] text-slate-400">{isRR ? `506 games/seed` : `H ${((activeStats.handSum || 0) / g).toFixed(1)} • P ${((activeStats.pouchSum || 0) / g).toFixed(1)} • G ${((activeStats.graveSum || 0) / g).toFixed(1)}`}</div>
+              <div className="text-[10px] text-slate-400">{isRR ? `506 games/seed` : `H ${((activeStats.handSum || 0) / g).toFixed(1)} • B ${((activeStats.bagSum || 0) / g).toFixed(1)} • G ${((activeStats.graveSum || 0) / g).toFixed(1)}`}</div>
             </div>
           </div>
 
@@ -571,6 +644,140 @@ const sortArrow = (k) => tableSortKey === k ? (tableSortDir === 'desc' ? ' ↓' 
                 </table>
               </div>
             </div>
+          )}
+          {/* SIMULATED GAMES EXPLORER — OPEN ANY GAME IN NETLIST OR VISUAL REPLAY */}
+          {(rawStats.records && rawStats.records.length > 0) && (() => {
+            const q = gameSearch.trim().toLowerCase();
+            const filteredGames = [...rawStats.records].reverse().filter(rec => {
+              if (isFiltered && !rec.players.every(pl => selectedPathwayFilter.has(pl.pathwayId))) return false;
+              if (gameFilterMode === 'seq0' && !rec.wonBySeq0) return false;
+              if (gameFilterMode === 'comeback' && !rec.comebackWin) return false;
+              if (gameFilterMode === 'draw' && !rec.isDraw) return false;
+              if (q) {
+                const hay = `#${rec.gameIndex || ''} ${rec.seed || ''} ${rec.players.map(p => PATHWAYS[p.pathwayId]?.arcana || '').join(' ')}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+              }
+              return true;
+            });
+            const pageSize = 20;
+            const totalPages = Math.max(1, Math.ceil(filteredGames.length / pageSize));
+            const safePage = Math.min(gamePage, totalPages - 1);
+            const slice = filteredGames.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+            return (
+              <div className="rounded-2xl border border-indigo-500/35 bg-[#12101c] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10 text-xs">
+                  <div>
+                    <span className="font-bold text-indigo-300 uppercase">Simulated Games Explorer ({filteredGames.length} Reproducible Games)</span>
+                    <span className="ml-2 text-[11px] text-slate-400">Every game ran on the Unified Netlist Engine — click to open in Netlist-Only or Visual Board Replay</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[['all', 'All'], ['seq0', 'Seq 0'], ['comeback', 'Comebacks'], ['draw', 'Draws']].map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        onClick={() => { setGameFilterMode(k); setGamePage(0); }}
+                        className={`px-2 py-1 rounded text-[11px] font-bold ${gameFilterMode === k ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                    <input
+                      value={gameSearch}
+                      onChange={e => { setGameSearch(e.target.value); setGamePage(0); }}
+                      placeholder="Filter seed / pathway..."
+                      className="bg-slate-900 border border-white/15 rounded px-2 py-1 text-[11px] text-slate-200 w-36 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[11px] whitespace-nowrap">
+                    <thead className="bg-slate-950/70 text-[10px] uppercase text-slate-400 border-b border-white/10">
+                      <tr>
+                        <th className="py-2 px-2">Game</th>
+                        <th className="py-2 px-2">Seed</th>
+                        <th className="py-2 px-2">Matchup (Pathways &amp; Final Seq)</th>
+                        <th className="py-2 px-2">Brains</th>
+                        <th className="py-2 px-2 text-center">Winner</th>
+                        <th className="py-2 px-2 text-right">Rounds</th>
+                        <th className="py-2 px-2 text-right">Steps</th>
+                        <th className="py-2 px-2 text-right">Inspect</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {slice.map((rec, idx) => {
+                        const winPlayer = rec.winnerId != null ? rec.players[rec.winnerId] : null;
+                        const winArcana = winPlayer ? PATHWAYS[winPlayer.pathwayId]?.arcana : null;
+                        return (
+                          <tr key={`${rec.gameIndex || idx}_${rec.seed}`} className="hover:bg-white/[0.03]">
+                            <td className="py-1.5 px-2 font-mono text-slate-400">#{rec.gameIndex || (filteredGames.length - (safePage * pageSize + idx))}</td>
+                            <td className="py-1.5 px-2 font-mono text-sky-300">{rec.seed ?? '—'}</td>
+                            <td className="py-1.5 px-2 text-slate-200">
+                              {rec.players.map((pl, pi) => (
+                                <span key={pi} className={`mr-2 ${pl.id === rec.winnerId ? 'text-amber-300 font-bold' : 'text-slate-300'}`}>
+                                  P{pi + 1}: {PATHWAYS[pl.pathwayId]?.arcana?.replace('The ', '')} <span className="font-mono text-[10px] opacity-80">(q{pl.seq})</span>
+                                </span>
+                              ))}
+                            </td>
+                            <td className="py-1.5 px-2 font-mono text-[10px] text-slate-400">
+                              {(rec.seatBrains || []).map(formatBrainLabel).join(' vs ')}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              {rec.isDraw ? (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">DRAW</span>
+                              ) : (
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${rec.wonBySeq0 ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50' : 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/30'}`}>
+                                  P{(rec.winnerId ?? 0) + 1} {winArcana?.replace('The ', '')}{rec.wonBySeq0 ? ' ★Seq0' : ''}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-300">{rec.rounds}</td>
+                            <td className="py-1.5 px-2 text-right font-mono text-slate-400">{rec.steps ?? '—'}</td>
+                            <td className="py-1.5 px-2 text-right">
+                              {rec.seed != null && (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => openRecordInNetlist(rec)}
+                                    className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                                  >
+                                    <Terminal className="w-3 h-3" /> Netlist
+                                  </button>
+                                  {openReplayWithNetlist && (
+                                    <button
+                                      onClick={() => openRecordInVisualReplay(rec)}
+                                      className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold inline-flex items-center gap-1"
+                                    >
+                                      <Play className="w-3 h-3" /> Visual Replay
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs text-slate-400">
+                    <span>Showing {safePage * pageSize + 1}–{Math.min((safePage + 1) * pageSize, filteredGames.length)} of {filteredGames.length}</span>
+                    <div className="flex items-center gap-1.5">
+                      <button disabled={safePage === 0} onClick={() => setGamePage(p => Math.max(0, p - 1))} className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 inline-flex items-center gap-0.5">
+                        <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                      </button>
+                      <span className="font-mono text-[11px]">Page {safePage + 1} / {totalPages}</span>
+                      <button disabled={safePage >= totalPages - 1} onClick={() => setGamePage(p => Math.min(totalPages - 1, p + 1))} className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 inline-flex items-center gap-0.5">
+                        Next <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+          </>
           )}
         </div>
       </div>

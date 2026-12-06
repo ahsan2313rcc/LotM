@@ -31,7 +31,7 @@ write(
 // 4) Netlist helpers (pCode .. SAMPLE)
 write(
   'src/utils/netlist.js',
-  `import { PATHWAYS } from '../data/constants.js';\nimport { cardCode, cardShortName } from './cards.js';\n\n${slice(520, 1101)}\n\nexport {\n  pCode,\n  pzCode,\n  instantCastCode,\n  abilityCastCode,\n  digestionCode,\n  boardState,\n  mergeActionCode,\n  fogPrivateOps,\n  fogNetlistAction,\n  fogNetlistText,\n  formatSpentPouchCodes,\n  parseCardCode,\n  splitTopLevelActions,\n  parseNetlistToFrames,\n  SAMPLE_REPLAY_NETLIST\n};\n`
+  `import { PATHWAYS } from '../data/constants.js';\nimport { cardCode, cardShortName } from './cards.js';\n\n${slice(520, 1101)}\n\nexport {\n  pCode,\n  pzCode,\n  instantCastCode,\n  abilityCastCode,\n  digestionCode,\n  boardState,\n  mergeActionCode,\n  fogPrivateOps,\n  fogNetlistAction,\n  fogNetlistText,\n  formatSpentBagCodes,\n  parseCardCode,\n  splitTopLevelActions,\n  parseNetlistToFrames,\n  SAMPLE_REPLAY_NETLIST\n};\n`
 );
 
 // 5) Rules helpers
@@ -96,7 +96,7 @@ import {
 import {
   pCode, pzCode, instantCastCode, abilityCastCode, digestionCode, boardState,
   mergeActionCode, fogPrivateOps, fogNetlistAction, fogNetlistText,
-  formatSpentPouchCodes, parseCardCode, splitTopLevelActions, parseNetlistToFrames,
+  formatSpentBagCodes, parseCardCode, splitTopLevelActions, parseNetlistToFrames,
   SAMPLE_REPLAY_NETLIST
 } from './utils/netlist.js';
 import {

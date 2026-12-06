@@ -66,21 +66,21 @@ def fogged_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
 
     if obs_dim <= SMALL_OBS:
         v = np.zeros(SMALL_OBS, dtype=np.float32)
-        # hand/pouch counts + top ranks compressed
+        # hand/bag counts + top ranks compressed
         v[0] = len(me["hand"]) / 10.0
-        v[1] = len(me["pouch"]) / 5.0
+        v[1] = len(me["bag"]) / 5.0
         v[2] = me["seq"] / 9.0
         v[3] = 1.0 if me.get("acting_done") else 0.0
         v[4] = 1.0 if me.get("ability_used") else 0.0
         v[5] = me["pathway"] / 21.0
         v[6] = opp["seq"] / 9.0
         v[7] = len(opp["hand"]) / 10.0
-        v[8] = len(opp["pouch"]) / 5.0
+        v[8] = len(opp["bag"]) / 5.0
         v[9] = opp["pathway"] / 21.0
         v[10] = state.get("round", 1) / max(1, state.get("max_rounds", 50))
         v[11] = len(state.get("deck", [])) / 78.0
         v[12] = len(state.get("grave", [])) / 78.0
-        phases = ["POUCH", "DRAFT", "TRICK", "REWARD", "ASCEND"]
+        phases = ["BAG", "DRAFT", "TRICK", "REWARD", "ASCEND"]
         for i, p in enumerate(phases):
             if p in phase:
                 v[13 + i] = 1.0
@@ -90,13 +90,13 @@ def fogged_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
                 v[18 + min(13, c.rank - 1)] += 0.15
             elif c.type == "major":
                 v[32] += 0.2
-        # pouch ranks
-        for c in me["pouch"]:
+        # bag ranks
+        for c in me["bag"]:
             if c.type == "minor" and c.rank and c.rank <= 10:
                 v[33 + c.rank - 1] += 0.2
         # can ascend
         from .rules import find_valid_ascension_subset
-        v[44] = 1.0 if find_valid_ascension_subset(me["pouch"], me["seq"], me.get("mods") or {}) else 0.0
+        v[44] = 1.0 if find_valid_ascension_subset(me["bag"], me["seq"], me.get("mods") or {}) else 0.0
         v[45] = 1.0 if state.get("to_move") == seat else 0.0
         trump = state.get("trump")
         if trump:
@@ -110,8 +110,8 @@ def fogged_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
         for c in me["hand"]:
             if c.type == "minor" and c.suit in suits:
                 v[49 + suits.index(c.suit)] += 0.2
-        # fill remaining with hashed card presence in hand+pouch (compact)
-        for c in list(me["hand"]) + list(me["pouch"]):
+        # fill remaining with hashed card presence in hand+bag (compact)
+        for c in list(me["hand"]) + list(me["bag"]):
             idx = 60 + (c.card_id() % 100)
             if idx < SMALL_OBS:
                 v[idx] = 1.0
@@ -120,24 +120,24 @@ def fogged_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
     # Medium: fuller multi-hots
     v = np.zeros(MED_OBS, dtype=np.float32)
     v[0:78] = _card_multi_hot(me["hand"])
-    v[78:156] = _card_multi_hot(me["pouch"])
+    v[78:156] = _card_multi_hot(me["bag"])
     v[156] = me["seq"] / 9.0
     v[157] = 1.0 if me.get("acting_done") else 0.0
     v[158] = me["pathway"] / 21.0
     v[159] = opp["seq"] / 9.0
     v[160] = len(opp["hand"]) / 10.0
-    v[161] = len(opp["pouch"]) / 5.0
+    v[161] = len(opp["bag"]) / 5.0
     v[162] = opp["pathway"] / 21.0
     v[163] = state.get("round", 1) / max(1, state.get("max_rounds", 50))
     v[164] = len(state.get("deck", [])) / 78.0
     v[165] = len(state.get("grave", [])) / 78.0
-    phases = ["POUCH", "DRAFT", "TRICK", "REWARD", "ASCEND"]
+    phases = ["BAG", "DRAFT", "TRICK", "REWARD", "ASCEND"]
     for i, p in enumerate(phases):
         if p in phase:
             v[166 + i] = 1.0
     v[171] = 1.0 if state.get("to_move") == seat else 0.0
     from .rules import find_valid_ascension_subset
-    v[172] = 1.0 if find_valid_ascension_subset(me["pouch"], me["seq"], me.get("mods") or {}) else 0.0
+    v[172] = 1.0 if find_valid_ascension_subset(me["bag"], me["seq"], me.get("mods") or {}) else 0.0
     trump = state.get("trump")
     if trump:
         v[173 + trump.card_id()] = 1.0  # 173..250
@@ -150,13 +150,13 @@ def fogged_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
     v[407:485] = _card_multi_hot(known)
     # scalars pad
     v[485] = len(me["hand"]) / 10.0
-    v[486] = len(me["pouch"]) / 5.0
+    v[486] = len(me["bag"]) / 5.0
     v[487] = 1.0 if me.get("ability_used") else 0.0
     return v[:obs_dim]
 
 
 def critic_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
-    """Privileged: includes opponent hand+pouch multi-hots appended into medium layout."""
+    """Privileged: includes opponent hand+bag multi-hots appended into medium layout."""
     base = fogged_obs(state, seat, obs_dim)
     if obs_dim <= SMALL_OBS:
         # pack opp private into unused tail
@@ -166,7 +166,7 @@ def critic_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
             idx = 140 + (c.card_id() % 20)
             if idx < SMALL_OBS:
                 base[idx] = 1.0
-        for c in opp["pouch"]:
+        for c in opp["bag"]:
             idx = 160 + (c.card_id() % 20)
             if idx < SMALL_OBS:
                 base[idx] = 0.7
@@ -177,5 +177,5 @@ def critic_obs(state: Dict[str, Any], seat: int, obs_dim: int) -> np.ndarray:
     players = state["players"]
     opp = players[1 - seat]
     v[500:578] = _card_multi_hot(opp["hand"])
-    v[578:650] = _card_multi_hot(opp["pouch"])[:72]
+    v[578:650] = _card_multi_hot(opp["bag"])[:72]
     return v[:obs_dim]

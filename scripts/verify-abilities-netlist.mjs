@@ -19,7 +19,7 @@ for (const p of PATHWAYS) for (const sq of [9, 8, 7, 6, 5, 4, 3, 2, 1]) tags.add
 
 const mkPlayer = (id, pathwayId, seq) => ({
   id, name: `P${id}`, pathwayId, seq, isHuman: false,
-  hand: [], pouch: [], mods: {}, faceCounts: { K: 0, Q: 0, N: 0, P: 0 },
+  hand: [], bag: [], mods: {}, faceCounts: { K: 0, Q: 0, N: 0, P: 0 },
   skippedThisRound: false, actingDone: false, abilityUsed: false
 });
 
@@ -28,9 +28,9 @@ for (const tag of tags) {
     const actor = mkPlayer(0, 0, 9);
     const target = mkPlayer(1, 1, 9);
     actor.hand = [parseCardCode('S7'), parseCardCode('W5'), parseCardCode('C3')].filter(Boolean);
-    actor.pouch = [parseCardCode('P2')].filter(Boolean);
+    actor.bag = [parseCardCode('P2')].filter(Boolean);
     target.hand = [parseCardCode('S4'), parseCardCode('W9')].filter(Boolean);
-    target.pouch = [parseCardCode('C8')].filter(Boolean);
+    target.bag = [parseCardCode('C8')].filter(Boolean);
     const deck = ['S6', 'W8', 'P9', 'C2', 'S3', 'W4', 'P5', 'C6'].map(parseCardCode).filter(Boolean);
     const grave = [parseCardCode('S2'), parseCardCode('X3')].filter(Boolean);
     const trump = { card: parseCardCode('C5') };
@@ -78,12 +78,12 @@ A1=
 A1&`;
 const fx = parseNetlistToFrames(effectNetlist);
 const swapF = fx.find(f => f.token.includes('/P('));
-ok(!!swapF, 'pouch-swap effect frame exists');
+ok(!!swapF, 'bag-swap effect frame exists');
 if (swapF) {
   const p1 = swapF.state.players[0];
   const p2 = swapF.state.players[1];
-  ok(p1.pouch.some(c => cardCode(c) === 'C3'), 'seat1 received C3 in pouch after swap');
-  ok(p2.pouch.some(c => cardCode(c) === 'S7'), 'seat2 received S7 in pouch after swap');
+  ok(p1.bag.some(c => cardCode(c) === 'C3'), 'seat1 received C3 in bag after swap');
+  ok(p2.bag.some(c => cardCode(c) === 'S7'), 'seat2 received S7 in bag after swap');
 }
 const reorderF = fx.find(f => f.token.includes('k^{'));
 ok(!!reorderF && (reorderF.state.deckTop || []).map(c => cardCode(c)).join(',') === 'S10,S6', 'deck reorder applied to deckTop');

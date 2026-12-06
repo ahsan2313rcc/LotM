@@ -132,16 +132,16 @@ def heuristic_policy(actions: List[LegalAction], act_feats: np.ndarray, depth: i
         sc = 0.0
         if a.atype == "ASCEND_OR_PASS":
             sc = (14.0 + depth) if a.extra is not None else -1.0
-        elif a.atype == "TUCK_POUCH":
+        elif a.atype == "TUCK_BAG":
             sc = 6.0 * f[37] + 3.0 * f[38] + 2.0 * f[39] + 0.5 * depth
-        elif a.atype == "DONE_POUCH":
+        elif a.atype == "DONE_BAG":
             sc = 1.2
         elif a.atype == "DRAFT_CARD":
             sc = 8.0 * f[37] + 4.0 * f[38] + 3.0 * f[20] + 2.5 * f[21] + f[18]
         elif a.atype in ("PLAY_TRICK_MINOR", "PLAY_TRICK_MAJOR"):
             sc = 4.0 * f[36] + 1.5 * f[45] + 1.2 * f[46] - 5.0 * f[37] - 3.0 * f[20]
             if depth >= 4:
-                sc -= 2.0 * f[37]  # save key pouch ranks
+                sc -= 2.0 * f[37]  # save key bag ranks
         elif a.atype == "USE_SEQ_ABILITY":
             sc = 3.5 if f[43] < 0.5 else -1.0
         elif a.atype == "PLAY_INSTANT_CHAOS":

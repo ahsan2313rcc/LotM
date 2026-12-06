@@ -23,9 +23,9 @@ export function cardUidId(c) {
 export const CARD_LOC = {
   DECK_OR_UNKNOWN: 0, // deck or hidden (opp private)
   SELF_HAND: 1,
-  SELF_POUCH: 2,
+  SELF_BAG: 2,
   OPP_HAND: 3,        // only when revealed / known
-  OPP_POUCH: 4,       // only when revealed / known
+  OPP_BAG: 4,       // only when revealed / known
   GRAVE: 5,
   TRUMP: 6,
   CENTER: 7           // center draft
@@ -35,7 +35,7 @@ export const CARD_LOC_N = 8;
 function phaseOneHot(phase, n = 5) {
   const p = String(phase || '').toUpperCase();
   const v = new Array(n).fill(0);
-  if (p.includes('POUCH')) v[0] = 1;
+  if (p.includes('BAG')) v[0] = 1;
   else if (p.includes('DRAFT')) v[1] = 1;
   else if (p.includes('REWARD') || p.includes('GAMBLE')) v[3] = 1;
   else if (p.includes('ASCEND')) v[4] = 1;
@@ -45,7 +45,7 @@ function phaseOneHot(phase, n = 5) {
 
 function phaseBucket(phase) {
   const ph = String(phase || 'TRICK').toUpperCase();
-  if (ph.includes('POUCH')) return 'pp';
+  if (ph.includes('BAG')) return 'pp';
   if (ph.includes('DRAFT')) return 'pd';
   if (ph.includes('REWARD') || ph.includes('GAMBLE')) return 'pr';
   if (ph.includes('ASCEND')) return 'pa';
@@ -84,7 +84,7 @@ function actingPairBucket(state, seat) {
 
 /**
  * Build fogged location map for all 78 cards from seat's POV.
- * Public zones (grave, trump, center) are known; opp hand/pouch only if revealed sets exist.
+ * Public zones (grave, trump, center) are known; opp hand/bag only if revealed sets exist.
  */
 export function buildCardLocations(state, seat) {
   const loc = new Uint8Array(78); // default 0 = deck/unknown
@@ -95,12 +95,12 @@ export function buildCardLocations(state, seat) {
   const me = state?.players?.[seat];
   const opp = (state.players || []).find(o => o.id !== seat);
   for (const c of me?.hand || []) mark(c, CARD_LOC.SELF_HAND);
-  for (const c of me?.pouch || []) mark(c, CARD_LOC.SELF_POUCH);
+  for (const c of me?.bag || []) mark(c, CARD_LOC.SELF_BAG);
   // Revealed opponent cards (optional arrays on state / player)
   const knownHand = state?.knownOppHands?.[opp?.id] || opp?.knownHand || [];
-  const knownPouch = state?.knownOppPouches?.[opp?.id] || opp?.knownPouch || [];
+  const knownBag = state?.knownOppBags?.[opp?.id] || opp?.knownBag || [];
   for (const c of knownHand) mark(c, CARD_LOC.OPP_HAND);
-  for (const c of knownPouch) mark(c, CARD_LOC.OPP_POUCH);
+  for (const c of knownBag) mark(c, CARD_LOC.OPP_BAG);
   for (const c of state?.grave || []) mark(c, CARD_LOC.GRAVE);
   if (state?.trumpCard) mark(state.trumpCard, CARD_LOC.TRUMP);
   for (const c of state?.centerDraft || []) mark(c, CARD_LOC.CENTER);
@@ -117,16 +117,16 @@ export function extractSmall(state, seat, handLimitMode = '10-7') {
   if (!p) return new Array(16).fill(0);
   const opps = (state.players || []).filter(o => o.id !== seat);
   const cap = getHandLimit(p.seq, handLimitMode);
-  const canAsc = findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {}) ? 1 : 0;
+  const canAsc = findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 1 : 0;
   const bestOpp = opps.length ? Math.min(...opps.map(o => o.seq)) : 9;
   const avgHand = opps.length ? opps.reduce((a, o) => a + (o.hand?.length || 0), 0) / opps.length : 5;
-  const avgPouch = opps.length ? opps.reduce((a, o) => a + (o.pouch?.length || 0), 0) / opps.length : 1;
+  const avgBag = opps.length ? opps.reduce((a, o) => a + (o.bag?.length || 0), 0) / opps.length : 1;
   const majors = (p.hand || []).filter(c => c.type === 'major').length;
   const trumpR = state.trumpCard?.type === 'major' ? 0.75 : ((state.trumpCard?.rank || 5) / 14);
   return [
     (p.seq ?? 9) / 9,
     Math.min(1, (p.hand?.length || 0) / 10),
-    (p.pouch?.length || 0) / 3,
+    (p.bag?.length || 0) / 3,
     p.actingDone ? 1 : 0,
     Math.min(1, (p.abilityCastsThisSeq || p.ability_casts || 0) / 3),
     canAsc,
@@ -136,7 +136,7 @@ export function extractSmall(state, seat, handLimitMode = '10-7') {
     ((state.trickPlays?.[0]?.card?.rank) || 0) / 10,
     bestOpp / 9,
     Math.min(1, avgHand / 10),
-    avgPouch / 3,
+    avgBag / 3,
     Math.min(1, (state.round || 1) / 25),
     cap / 10,
     Math.min(1, majors / 3)
@@ -161,8 +161,8 @@ export function extractMedium(state, seat, handLimitMode = '10-7') {
   else v[2] = 1;
   // 3-4 hand size
   v[(p.hand?.length || 0) >= 4 ? 4 : 3] = 1;
-  // 5-6 pouch
-  v[(p.pouch?.length || 0) > 0 ? 6 : 5] = 1;
+  // 5-6 bag
+  v[(p.bag?.length || 0) > 0 ? 6 : 5] = 1;
   // 7-10 acting pair one-hot (self×opp)
   const ai = (p.actingDone ? 2 : 0) + (opp?.actingDone ? 1 : 0);
   v[7 + ai] = 1;
@@ -179,10 +179,10 @@ export function extractMedium(state, seat, handLimitMode = '10-7') {
   v[20 + (tMap[tb] ?? 5)] = 1;
   // 26-27 opp hand size bucket
   v[(opp?.hand?.length || 0) >= 4 ? 27 : 26] = 1;
-  // 28-29 opp pouch
-  v[(opp?.pouch?.length || 0) > 0 ? 29 : 28] = 1;
+  // 28-29 opp bag
+  v[(opp?.bag?.length || 0) > 0 ? 29 : 28] = 1;
   // 30 can ascend
-  v[30] = findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {}) ? 1 : 0;
+  v[30] = findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 1 : 0;
   // 31 has major in hand
   v[31] = (p.hand || []).some(c => c.type === 'major') ? 1 : 0;
   // 32 has face in hand
@@ -193,7 +193,7 @@ export function extractMedium(state, seat, handLimitMode = '10-7') {
   let selfH = 0, selfP = 0, graveN = 0, centerN = 0;
   for (let i = 0; i < 78; i++) {
     if (loc[i] === CARD_LOC.SELF_HAND) selfH++;
-    else if (loc[i] === CARD_LOC.SELF_POUCH) selfP++;
+    else if (loc[i] === CARD_LOC.SELF_BAG) selfP++;
     else if (loc[i] === CARD_LOC.GRAVE) graveN++;
     else if (loc[i] === CARD_LOC.CENTER) centerN++;
   }
@@ -223,7 +223,7 @@ export function extractLarge(state, seat, handLimitMode = '10-7') {
   const rel = seqRelBucket(state, seat);
   v[78] = rel === 'lead' ? 1 : rel === 'same' ? 0.5 : 0;
   v[79] = (p.hand?.length || 0) >= 4 ? 1 : 0;
-  v[80] = (p.pouch?.length || 0) > 0 ? 1 : 0;
+  v[80] = (p.bag?.length || 0) > 0 ? 1 : 0;
   v[81] = p.actingDone ? 1 : 0;
   v[82] = opp?.actingDone ? 1 : 0;
   const pb = phaseBucket(state.phase);
@@ -235,8 +235,8 @@ export function extractLarge(state, seat, handLimitMode = '10-7') {
   const tMap = { tS: 0, tW: 1, tP: 2, tC: 3, tmaj: 4, tnone: 5 };
   v[85] = (tMap[tb] ?? 5) / 5;
   v[86] = (opp?.hand?.length || 0) >= 4 ? 1 : 0;
-  v[87] = (opp?.pouch?.length || 0) > 0 ? 1 : 0;
-  v[88] = findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {}) ? 1 : 0;
+  v[87] = (opp?.bag?.length || 0) > 0 ? 1 : 0;
+  v[88] = findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 1 : 0;
   v[89] = (p.hand || []).some(c => c.type === 'major') ? 1 : 0;
   v[90] = p.abilityUsed ? 1 : 0;
   v[91] = opp?.abilityUsed ? 1 : 0;
@@ -269,12 +269,12 @@ export function encodeAction(tier, context = {}) {
   const phase = String(context.phase || 'trick').toLowerCase();
 
   if (tier === 'small') {
-    // [major, minor, instant, trick, pouch, discard, ascend, gamble]
+    // [major, minor, instant, trick, bag, discard, ascend, gamble]
     if (card?.type === 'major') v[0] = 1;
     else if (card) v[1] = 1;
     if (kind === 'chaos' || kind === 'ability' || kind === 'instant') v[2] = 1;
     if (kind === 'play' || phase.includes('trick')) v[3] = 1;
-    if (kind === 'tuck' || kind === 'pouch' || phase.includes('pouch')) v[4] = 1;
+    if (kind === 'tuck' || kind === 'bag' || phase.includes('bag')) v[4] = 1;
     if (kind === 'discard') v[5] = 1;
     if (kind === 'ascend') v[6] = 1;
     if (kind === 'gamble') v[7] = 1;
@@ -299,7 +299,7 @@ export function encodeAction(tier, context = {}) {
     if (tr != null && tr >= 0) v[12 + Math.min(2, tr)] = 1;
     if (kind === 'ability') v[15] = 1;
     if (kind === 'chaos' || kind === 'instant') v[16] = 1;
-    if (kind === 'tuck' || kind === 'pouch') v[17] = 1;
+    if (kind === 'tuck' || kind === 'bag') v[17] = 1;
     if (kind === 'draft') v[18] = 1;
     if (kind === 'ascend' || kind === 'gamble') v[19] = 1;
     return v;
@@ -346,14 +346,14 @@ export function hashStateSmall(state, seat) {
   const p = state?.players?.[seat];
   if (!p) return 's:empty';
   const handBucket = (p.hand?.length || 0) >= 4 ? 'h4+' : 'h<4';
-  const pouchBucket = (p.pouch?.length || 0) > 0 ? 'b1' : 'b0';
+  const bagBucket = (p.bag?.length || 0) > 0 ? 'b1' : 'b0';
   const acting = p.actingDone ? 'ad1' : 'ad0';
-  return `s|${phaseBucket(state.phase)}|${seqRelBucket(state, seat)}|${handBucket}|${trumpTypeBucket(state)}|${pouchBucket}|${acting}|${roundBucket(state.round)}`;
+  return `s|${phaseBucket(state.phase)}|${seqRelBucket(state, seat)}|${handBucket}|${trumpTypeBucket(state)}|${bagBucket}|${acting}|${roundBucket(state.round)}`;
 }
 
 /**
  * Medium memory — discrete board only (no exact hand IDs).
- * phase×seqRel×hand×pouch×actingPair×trump×round×asc×maj×oppHand
+ * phase×seqRel×hand×bag×actingPair×trump×round×asc×maj×oppHand
  * ≈ 7×3×2×2×4×6×3×2×2×2 ≈ 48k theoretical (reachable much less).
  */
 export function hashStateMedium(state, seat) {
@@ -365,14 +365,14 @@ export function hashStateMedium(state, seat) {
     phaseBucket(state.phase),
     seqRelBucket(state, seat),
     (p.hand?.length || 0) >= 4 ? 'h4+' : 'h<4',
-    (p.pouch?.length || 0) > 0 ? 'b1' : 'b0',
+    (p.bag?.length || 0) > 0 ? 'b1' : 'b0',
     actingPairBucket(state, seat),
     trumpTypeBucket(state),
     roundBucket(state.round),
-    findValidAscensionSubset(p.pouch || [], p.seq, p.mods || {}) ? 'asc1' : 'asc0',
+    findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 'asc1' : 'asc0',
     (p.hand || []).some(c => c.type === 'major') ? 'maj1' : 'maj0',
     (opp?.hand?.length || 0) >= 4 ? 'oh4+' : 'oh<4',
-    (opp?.pouch?.length || 0) > 0 ? 'ob1' : 'ob0'
+    (opp?.bag?.length || 0) > 0 ? 'ob1' : 'ob0'
   ].join('|');
 }
 

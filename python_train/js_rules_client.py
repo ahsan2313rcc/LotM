@@ -62,7 +62,7 @@ def _player_to_js(p) -> Dict[str, Any]:
         "skipNextTurn": p.skip_next_turn,
         "skippedThisRound": p.skipped_this_round,
         "hand": [_card_to_js(c) for c in p.hand],
-        "pouch": [_card_to_js(c) for c in p.pouch],
+        "bag": [_card_to_js(c) for c in p.bag],
         "mods": dict(p.mods),
         "faceCounts": getattr(p, "face_counts", None) or {"K": 0, "Q": 0, "N": 0, "P": 0},
     }
@@ -77,7 +77,7 @@ def _apply_player_from_js(p, d: Dict[str, Any]) -> None:
     p.mods = dict(d.get("mods") or {})
     p.face_counts = dict(d.get("faceCounts") or {"K": 0, "Q": 0, "N": 0, "P": 0})
     p.hand = [_card_from_js(c) for c in (d.get("hand") or [])]
-    p.pouch = [_card_from_js(c) for c in (d.get("pouch") or [])]
+    p.bag = [_card_from_js(c) for c in (d.get("bag") or [])]
 
 
 def env_to_js_state(env) -> Dict[str, Any]:

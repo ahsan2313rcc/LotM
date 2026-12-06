@@ -1,6 +1,6 @@
 """
 2P LoTM training environment — engine-legal candidates each step.
-Phases: POUCH → DRAFT → TRICK → REWARD → ASCEND (simplified chaos: major as trick card).
+Phases: BAG → DRAFT → TRICK → REWARD → ASCEND (simplified chaos: major as trick card).
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class LotmEnv:
                 "pathway": pid,
                 "seq": 9,
                 "hand": hand,
-                "pouch": [],
+                "bag": [],
                 "acting_done": False,
                 "ability_used": False,
                 "skip_next": False,
@@ -53,7 +53,7 @@ class LotmEnv:
             "trump": None,
             "center_draft": [],
             "trick_plays": [],
-            "phase": "POUCH",
+            "phase": "BAG",
             "round": 1,
             "max_rounds": self.max_rounds,
             "to_move": 0,
@@ -102,7 +102,7 @@ class LotmEnv:
         for p in st["players"]:
             p["min_seq_lead"] = max(p["min_seq_lead"], p["seq"] - best)
         st["round_mods"] = {}
-        st["phase"] = "POUCH"
+        st["phase"] = "BAG"
         # first non-skipped
         for i, p in enumerate(st["players"]):
             if not p.get("_skipped"):
@@ -185,8 +185,8 @@ class LotmEnv:
         acts: List[Dict[str, Any]] = []
         phase = st["phase"]
 
-        if phase == "POUCH":
-            if len(p["pouch"]) < 3:
+        if phase == "BAG":
+            if len(p["bag"]) < 3:
                 for c in p["hand"]:
                     if c.type == "minor" and c.rank is not None and (c.rank <= p["seq"] or c.rank in (10, 11)):
                         acts.append({"kind": O.AT_TUCK, "card": c, "vec": O.encode_action(O.AT_TUCK, c, act_dim=self.act_dim)})
@@ -221,7 +221,7 @@ class LotmEnv:
             return acts
 
         if phase == "ASCEND":
-            sub = find_valid_ascension_subset(p["pouch"], p["seq"], p.get("mods") or {})
+            sub = find_valid_ascension_subset(p["bag"], p["seq"], p.get("mods") or {})
             if sub:
                 preview = 1.0 if p.get("acting_done") else 0.5
                 acts.append({
@@ -266,27 +266,27 @@ class LotmEnv:
         prev_opp = opp["seq"]
 
         phase = st["phase"]
-        if phase == "POUCH":
+        if phase == "BAG":
             if a["kind"] == O.AT_TUCK and a.get("card"):
                 c = a["card"]
                 p["hand"] = [x for x in p["hand"] if x.uid != c.uid]
-                p["pouch"].append(c)
-                # Stay on this seat until DONE (or pouch full / no legal tucks)
-                if len(p["pouch"]) >= 3 or not any(
+                p["bag"].append(c)
+                # Stay on this seat until DONE (or bag full / no legal tucks)
+                if len(p["bag"]) >= 3 or not any(
                     x["kind"] == O.AT_TUCK for x in self.legal_actions(seat)
                 ):
-                    p["_pouch_done"] = True
+                    p["_bag_done"] = True
                 else:
                     return self._info(seat), reward, False, {"seqs": [pl["seq"] for pl in st["players"]], "round": st["round"]}
             else:
                 # DONE or pass
-                p["_pouch_done"] = True
+                p["_bag_done"] = True
             other = st["players"][1 - seat]
             if other.get("_skipped"):
-                other["_pouch_done"] = True
-            if other.get("_pouch_done") or other.get("_skipped"):
+                other["_bag_done"] = True
+            if other.get("_bag_done") or other.get("_skipped"):
                 for pl in st["players"]:
-                    pl["_pouch_done"] = False
+                    pl["_bag_done"] = False
                 self._begin_draft()
             else:
                 st["to_move"] = 1 - seat
@@ -325,8 +325,8 @@ class LotmEnv:
                 if c.type == "minor" and c.suit == "cups" and st["grave"]:
                     p["hand"].append(st["grave"].pop(0))
                 if c.type == "minor" and c.suit == "swords":
-                    if opp["pouch"]:
-                        hit = opp["pouch"].pop(self.rng.randrange(len(opp["pouch"])))
+                    if opp["bag"]:
+                        hit = opp["bag"].pop(self.rng.randrange(len(opp["bag"])))
                         st["grave"].insert(0, hit)
                 if c.type == "minor" and c.suit == "wands" and opp["hand"]:
                     disc = opp["hand"].pop(self.rng.randrange(len(opp["hand"])))
@@ -376,7 +376,7 @@ class LotmEnv:
             if a["kind"] == O.AT_ASCEND and a.get("subset"):
                 sub = a["subset"]
                 uids = {c.uid for c in sub}
-                p["pouch"] = [c for c in p["pouch"] if c.uid not in uids]
+                p["bag"] = [c for c in p["bag"] if c.uid not in uids]
                 st["grave"] = list(sub) + st["grave"]
                 digested = p["acting_done"]
                 p["seq"] -= 1
@@ -429,7 +429,7 @@ class LotmEnv:
             if len(p["hand"]) == 0:
                 p["skip_next"] = True
             p["_ascend_done"] = False
-            p["_pouch_done"] = False
+            p["_bag_done"] = False
         st["round"] += 1
         st["dealer"] = (st["dealer"] + 1) % 2
         if st["round"] > self.max_rounds:
@@ -448,7 +448,7 @@ class LotmEnv:
 
 
 def heuristic_action(info: Dict[str, Any], depth: int = 3) -> int:
-    """Depth-scaled heuristic — prioritizes legal ascend and pouch math."""
+    """Depth-scaled heuristic — prioritizes legal ascend and bag math."""
     acts = info["actions"]
     if not acts:
         return 0
@@ -466,7 +466,7 @@ def heuristic_action(info: Dict[str, Any], depth: int = 3) -> int:
             if depth >= 3 and c and c.rank in (1, 2, 3):
                 s += 6
         elif k == O.AT_DONE:
-            # Finish pouch once we have cards, else leave early at low depth
+            # Finish bag once we have cards, else leave early at low depth
             s = 2 if depth <= 2 else 0.5
         elif k == O.AT_DRAFT:
             c = a.get("card")
@@ -477,7 +477,7 @@ def heuristic_action(info: Dict[str, Any], depth: int = 3) -> int:
             c = a.get("card")
             s = (c.rank or 0) if c and c.type == "minor" else 5
             if depth >= 4 and c and c.type == "minor" and c.rank == 10:
-                s -= 10  # save 10s for pouch
+                s -= 10  # save 10s for bag
             if depth >= 5 and c and c.type == "minor" and c.rank in (1, 2):
                 s -= 4
         elif k == O.AT_TAKE_TRUMP:

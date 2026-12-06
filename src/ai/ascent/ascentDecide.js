@@ -15,7 +15,7 @@ function lightApply(state, seat, action) {
     const fromHand = (p.hand || []).findIndex(c => c.uid === action.cardUid);
     if (fromHand >= 0) {
       const [c] = p.hand.splice(fromHand, 1);
-      if (action.mode === MODE.TUCK) p.pouch = p.pouch || [], p.pouch.push(c);
+      if (action.mode === MODE.TUCK) p.bag = p.bag || [], p.bag.push(c);
       else if (action.mode === MODE.DRAFT) { /* already leaving center */ }
       else {
         state.trickPlays = state.trickPlays || [];
@@ -78,7 +78,7 @@ export function ascentChoose(net, mockState, seat, legal, exploreRate = 0, looka
       st.players = mockState.players.map(p => ({
         ...p,
         hand: [...(p.hand || [])],
-        pouch: [...(p.pouch || [])],
+        bag: [...(p.bag || [])],
         mods: { ...(p.mods || {}) }
       }));
       st.centerDraft = mockState.centerDraft ? [...mockState.centerDraft] : [];

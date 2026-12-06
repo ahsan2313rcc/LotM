@@ -4,7 +4,7 @@ class LotmNeuralNet {
   constructor(saved = null) {
     this.inSize = 16;
     this.hidSize = 16;
-    this.outSize = 8; // [0:draftMajor, 1:trickAggro, 2:abilityCast, 3:chaos, 4:gamble, 5:recklessAscend, 6:draftAscensionCard, 7:pouchTuck]
+    this.outSize = 8; // [0:draftMajor, 1:trickAggro, 2:abilityCast, 3:chaos, 4:gamble, 5:recklessAscend, 6:draftAscensionCard, 7:bagTuck]
     this.lr = 0.45; // Strong per-episode step so alpha-blending (e.g. 0.01) creates real directional weight movement!
     this.epsilon = 0.15; // 15% exploration
     this.gamesTrained = saved?.gamesTrained || 0;
