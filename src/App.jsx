@@ -130,14 +130,15 @@ export default function App() {
     return pick?.type === 'yes' || pick?.type === 'ascend';
   };
   const makeAscentNet = () => getActiveNN();
-  const isAscentBrain = (brain) =>
-    brain === 'nn_small' || brain === 'nn_medium' || brain === 'nn_large'
-    || brain === 'nn_small_search' || brain === 'nn_medium_search' || brain === 'nn_large_search'
-    || brain === 'nn_easy' || brain === 'nn_ascent' || brain === 'nn_hard';
+  const isAscentBrain = (brain) => {
+    const base = String(brain || '').replace(/_search(_deep)?$/, '');
+    return base === 'nn_small' || base === 'nn_medium' || base === 'nn_large'
+      || base === 'nn_easy' || base === 'nn_ascent' || base === 'nn_hard';
+  };
   const selectCardLiveAscent = selectCardLivePolicy;
   const queryAscentYesNo = (net, state, pId) => queryPolicyYesNo(net, state, pId, 'meta_yesno');
   const makeCardNet = (brain) => {
-    const base = String(brain || '').endsWith('_search') ? String(brain).slice(0, -7) : brain;
+    const base = String(brain || '').replace(/_search(_deep)?$/, '');
     if (base === 'nn_large' || base === 'nn_hard' || base === 'nn_ascent') {
       return makeBrowserRLNet('large', nnLargeRef.current?.serialize?.());
     }
@@ -152,13 +153,14 @@ export default function App() {
   const snapCardNet = (ref) => ref?.current?.serialize?.();
 
 
-  // Training Studio State (v3 Paired-Seed Actor-Critic + D7 Teacher + NN Discovery Search)
+  // Training Studio State (v3 Paired-Seed Actor-Critic + D7 Teacher + NN Discovery Search + #5 Search Distill)
   const [trainMode, setTrainMode] = useState('nn_vs_heuristic'); // 'nn_vs_heuristic' | 'nn_selfplay'
   const [trainDepth, setTrainDepth] = useState(6);
   const [valOpponentDepth, setValOpponentDepth] = useState(6);
   const [valEveryN, setValEveryN] = useState(100); // fixed-interval greedy val; 0 = train-only
   const [valGamesN, setValGamesN] = useState(60);
-  const [valNnSearch, setValNnSearch] = useState(false);
+  const [valNnSearchMode, setValNnSearchMode] = useState('policy'); // 'policy' | 'fast' | 'deep'
+  const [selfDistillSearch, setSelfDistillSearch] = useState(true); // #5 AlphaZero Stage-2 Search Distillation
   const [ascentLookaheadDepth, setAscentLookaheadDepth] = useState(1);
   const [ascentTrainBlock, setAscentTrainBlock] = useState(50);
   const [ascentValGames, setAscentValGames] = useState(100);
@@ -2477,7 +2479,10 @@ export default function App() {
     const everyN = Math.max(0, Math.min(100000, Number(valEveryN) || 0));
     const vGames = Math.max(1, Math.min(5000, Number(valGamesN) || 60));
     const brain = brainForTier(tier);
-    const valBrain = valNnSearch ? `${brain}_search` : brain;
+    const valSearchMode = valNnSearchMode === 'deep' ? 'deep' : (valNnSearchMode === 'fast' ? 'fast' : 'policy');
+    const valBrain = valSearchMode === 'deep'
+      ? `${brain}_search_deep`
+      : (valSearchMode === 'fast' ? `${brain}_search` : brain);
     const epStart = nn.gamesTrained || 0;
     const memStart = nn.memorySize || nn.memory?.size || 0;
     // Carry lifetime W/L/D + rounds across runs so the chart does not sawtooth-reset
@@ -2514,12 +2519,13 @@ export default function App() {
     let lastValSample = null;
     let promotions = nn.updatesCount || 0;
     let lastSeed = null;
-    // Two-Stage learning: Stage 1 (CE+Replay+Value) -> Stage 2 (KL-Anchored PPO).
+    // Two-Stage learning: Stage 1 (CE+Replay+Value) -> Stage 2 (KL-Anchored PPO + #5 Search Distill).
     // Weights promote only from fixed-interval paired-seed greedy val vs D{vDepth}.
     const promoteMargin = vGames >= 60 ? 0.012 : (vGames >= 40 ? 0.015 : 0.025);
     setNnBanner({
       tone: 'sky',
       text: `Continuing ${tier} (${nn.paramCount || 0} params · ${nn.trainingStage}) from ${epStart} ep · fixed opponent D${depth}` +
+        (selfDistillSearch ? ' · S2 Search Distill (#5)' : '') +
         (everyN > 0
           ? ` · paired-seed greedy val ${vGames}g vs D${vDepth} every ${everyN} train`
           : ' · train-only (no mid-train val)')
@@ -2562,7 +2568,8 @@ export default function App() {
             },
             training: false,
             evalLive: true, // evaluate LIVE candidate weights against frozen champion best!
-            nnSearch: !!valNnSearch,
+            nnSearch: valSearchMode !== 'policy',
+            searchMode: valSearchMode === 'deep' ? 'deep' : 'fast',
             maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
             seed,
             initialDealerIdx: swap
@@ -2645,7 +2652,7 @@ export default function App() {
         setTrainRunning(false);
         return;
       }
-      const maxPairsPerTick = depth >= 7 ? 1 : (tier === 'large' ? 1 : 2);
+      const maxPairsPerTick = (depth >= 7 || selfDistillSearch) ? 1 : (tier === 'large' ? 1 : 2);
       const bankObj = {
         nn,
         nnSmall: tier === 'small' ? nn : nnSmallRef.current,
@@ -2678,6 +2685,9 @@ export default function App() {
         const seed = freshGameSeed();
         lastSeed = seed;
         const canPair = (count - done) >= 2 && typeof nn.trainPairedEpisodes === 'function';
+        // #5 AlphaZero Search Distillation: enable on every 2nd paired seed in Stage 2
+        // so browser training stays responsive while steadily distilling search moves into the 0.15ms Policy-Only NN!
+        const distillThisPair = !!(selfDistillSearch && ((done >> 1) % 2 === 0));
         const rA = runUnifiedSimGame({
           playerCount: 2,
           handLimitMode,
@@ -2685,6 +2695,7 @@ export default function App() {
           nnBank: bankObj,
           training: true,
           learnFromHeuristic: true,
+          selfDistillSearch: distillThisPair,
           teacherDepth: depth,
           trainSeat: 0,
           deferTrain: canPair,
@@ -2700,6 +2711,7 @@ export default function App() {
             nnBank: bankObj,
             training: true,
             learnFromHeuristic: true,
+            selfDistillSearch: distillThisPair,
             teacherDepth: depth,
             trainSeat: 1,
             deferTrain: true,
@@ -2846,8 +2858,10 @@ export default function App() {
         setValEveryN={setValEveryN}
         valGamesN={valGamesN}
         setValGamesN={setValGamesN}
-        valNnSearch={valNnSearch}
-        setValNnSearch={setValNnSearch}
+        valNnSearchMode={valNnSearchMode}
+        setValNnSearchMode={setValNnSearchMode}
+        selfDistillSearch={selfDistillSearch}
+        setSelfDistillSearch={setSelfDistillSearch}
         runOnlineLearn={runOnlineLearn}
         stopTrainRef={stopTrainRef}
         nnBanner={nnBanner}

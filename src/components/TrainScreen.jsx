@@ -146,8 +146,10 @@ export function TrainScreen({
   setValEveryN,
   valGamesN,
   setValGamesN,
-  valNnSearch,
-  setValNnSearch,
+  valNnSearchMode,
+  setValNnSearchMode,
+  selfDistillSearch,
+  setSelfDistillSearch,
   stopTrainRef,
   nnBanner,
   setNnBanner,
@@ -235,9 +237,19 @@ export function TrainScreen({
               <span className="text-slate-400 font-semibold">Train vs:</span>
               <select value={trainDepth} onChange={e => setTrainDepth(Number(e.target.value))} disabled={trainRunning} className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 font-bold">
                 {[1, 2, 3, 4, 5, 6, 7].map(d => (
-                  <option key={d} value={d}>Heuristic D{d}{d === 7 ? ' (Lookahead)' : ''}</option>
+                  <option key={d} value={d}>Heuristic D{d}{d === 7 ? ' Fast (Lookahead)' : ''}</option>
                 ))}
               </select>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-emerald-950/40 border border-emerald-500/35 text-emerald-200 font-bold" title="AlphaZero #5 Search Distillation: in Stage 2 (>300 ep), distills the NN's own Fast Discovery Search targets back into the 0.15ms Policy-Only NN">
+              <input
+                type="checkbox"
+                checked={!!selfDistillSearch}
+                onChange={e => setSelfDistillSearch?.(e.target.checked)}
+                disabled={trainRunning}
+                className="accent-emerald-400"
+              />
+              <span>Stage-2 Search Distill (#5)</span>
             </label>
             <span className="text-slate-500">Hand {handLimitMode} · Cap {roundLimit} rds</span>
           </div>
@@ -253,7 +265,7 @@ export function TrainScreen({
                 className="bg-slate-900 border border-sky-500/40 rounded-lg px-2 py-1.5 text-sky-100 font-bold"
               >
                 {[1, 2, 3, 4, 5, 6, 7].map(d => (
-                  <option key={d} value={d}>Heuristic D{d}{d === 7 ? ' (Lookahead)' : ''}</option>
+                  <option key={d} value={d}>Heuristic D{d}{d === 7 ? ' Fast (Lookahead)' : ''}</option>
                 ))}
               </select>
             </label>
@@ -287,19 +299,20 @@ export function TrainScreen({
             <label className="flex items-center gap-1.5">
               <span className="text-slate-400 font-semibold">Val mode:</span>
               <select
-                value={valNnSearch ? 'search' : 'policy'}
-                onChange={e => setValNnSearch?.(e.target.value === 'search')}
+                value={valNnSearchMode || 'policy'}
+                onChange={e => setValNnSearchMode?.(e.target.value)}
                 disabled={trainRunning || !valEveryN}
                 className="bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1.5 text-emerald-200 font-bold"
               >
-                <option value="policy">Policy Only (Fast)</option>
-                <option value="search">NN + Discovery Search</option>
+                <option value="policy">Policy Only (0.15ms)</option>
+                <option value="fast">NN + Search (Fast)</option>
+                <option value="deep">NN + Search (Deep)</option>
               </select>
             </label>
             <span className="text-slate-500">
               {valEveryN > 0
-                ? `→ paired-seed greedy ${valGamesN}g${valNnSearch ? ' (+Search)' : ''} vs D${valOpponentDepth} every ${valEveryN} train · promotes Frozen Champion`
-                : 'Mid-train val off · Paired-Seed Soft CE → KL-PPO training'}
+                ? `→ paired-seed greedy ${valGamesN}g${valNnSearchMode === 'deep' ? ' (+Deep Search)' : valNnSearchMode === 'fast' ? ' (+Fast Search)' : ''} vs D${valOpponentDepth} every ${valEveryN} train · promotes Frozen Champion`
+                : 'Mid-train val off · Paired-Seed Soft CE → KL-PPO + Search Distill'}
             </span>
           </div>
 

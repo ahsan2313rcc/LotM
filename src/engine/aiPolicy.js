@@ -33,18 +33,27 @@ function detUnit(state, seat, salt = 0) {
 }
 
 export function isNNSearchBrain(brainId) {
-  return !!(brainId && typeof brainId === 'string' && brainId.endsWith('_search'));
+  return !!(brainId && typeof brainId === 'string' && (brainId.endsWith('_search') || brainId.endsWith('_search_deep')));
+}
+
+export function getSearchMode(brainId, opts = {}) {
+  if (opts?.searchMode === 'deep' || (typeof brainId === 'string' && brainId.endsWith('_deep'))) return 'deep';
+  return 'fast';
 }
 
 export function formatBrainLabel(brainId) {
   if (!brainId) return 'Heuristic D6';
-  if (brainId === 'nn_small_search') return 'NN Small + Search';
-  if (brainId === 'nn_medium_search') return 'NN Medium + Search';
-  if (brainId === 'nn_large_search') return 'NN Large + Search';
+  if (brainId === 'nn_small_search_deep') return 'NN Small + Search (Deep)';
+  if (brainId === 'nn_medium_search_deep') return 'NN Medium + Search (Deep)';
+  if (brainId === 'nn_large_search_deep') return 'NN Large + Search (Deep)';
+  if (brainId === 'nn_small_search') return 'NN Small + Search (Fast)';
+  if (brainId === 'nn_medium_search') return 'NN Medium + Search (Fast)';
+  if (brainId === 'nn_large_search') return 'NN Large + Search (Fast)';
   if (brainId === 'nn_small' || brainId === 'nn_easy') return 'NN Small';
   if (brainId === 'nn_medium' || brainId === 'nn_tabula') return 'NN Medium';
   if (brainId === 'nn_large' || brainId === 'nn_hard' || brainId === 'nn_ascent') return 'NN Large';
-  if (brainId === 'heuristic_7') return 'Heuristic D7 (Lookahead)';
+  if (brainId === 'heuristic_7_deep') return 'Heuristic D7 Deep (Lookahead)';
+  if (brainId === 'heuristic_7') return 'Heuristic D7 Fast (Lookahead)';
   if (brainId.startsWith('heuristic_')) return `Heuristic D${brainId.split('_')[1] || 5}`;
   return String(brainId);
 }
@@ -57,7 +66,7 @@ function getBrainDepth(brainId) {
 
 function getNNForBrain(brainId, nnBank) {
   if (!nnBank || !brainId) return null;
-  const base = brainId.endsWith('_search') ? brainId.slice(0, -7) : brainId;
+  const base = brainId.replace(/_search(_deep)?$/, '');
   if (base === 'nn_ref') return nnBank.refNN || nnBank.nn || null;
   if (base === 'nn_small' || base === 'nn_easy') return nnBank.nnSmall || nnBank.nnEasy || nnBank.nn || null;
   if (base === 'nn_medium' || base === 'nn_tabula') return nnBank.nnMedium || nnBank.nnTabula || nnBank.nn || null;
@@ -378,17 +387,72 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
     };
   }
 
-  // Pure zero-crutch NN path: during play/eval/Simulator/RR (or pure RL self-play without teacher),
-  // score legal netlist commands directly via the NN WITHOUT computing D6/D7 heuristic scores!
+  // Pure zero-crutch NN path:
+  //  A) Inference / Play / Eval / Simulator / RR (Fast or Deep Discovery Search, or Policy Only)
+  //  B) #5 AlphaZero Search Distillation during Stage-2 training: on pivotal TRICK/BAG turns,
+  //     use the NN's OWN Fast Discovery Search (ZERO heuristic!) to generate search-improved targets
+  //     that distill directly back into the fast 0.15ms Policy-Only NN!
+  const searchMode = getSearchMode(brainId, opts);
+  const inStage2SearchDistill = !!(
+    hasNativeNetlistNN &&
+    opts.training &&
+    opts.selfDistillSearch &&
+    !opts._inSearch &&
+    !state.pending &&
+    (state.phase === 'TRICK' || state.phase === 'BAG') &&
+    legal.commands.length >= 2 &&
+    ((nn.gamesTrained || 0) > 300 || (nn.bestValRate || 0) >= 0.46)
+  );
+
+  if (inStage2SearchDistill) {
+    const sRes = searchNNDiscovery(state, seat, nn, legal.commands, {
+      mode: 'fast',
+      evalLive: true,
+      handLimitMode: state.handLimitMode || '10-7'
+    });
+    if (sRes?.searched && sRes.chosenOpt && sRes.scoredOptions?.length) {
+      // Map Discovery Search values back onto full legal command list as AlphaZero targets!
+      const sMap = new Map(sRes.scoredOptions.map(o => [o.cmd, o.score]));
+      const floorScore = (sRes.scoredOptions[sRes.scoredOptions.length - 1]?.score ?? 0) - 35;
+      const searchLabeled = legal.commands.map(o => ({
+        ...o,
+        score: sMap.has(o.cmd) ? sMap.get(o.cmd) : floorScore
+      }));
+      const searchTeacher = { ...sRes.chosenOpt, _isSearchTarget: true };
+      const nnRes = nn.selectNetlistCommand(state, seat, searchLabeled, searchTeacher, {
+        training: true,
+        evalLive: true,
+        exploreRate: opts.exploreRate || 0,
+        trajectory: opts.trajectory || null,
+        handLimitMode: state.handLimitMode || '10-7',
+        rng: opts.rng || null
+      });
+      if (nnRes?.chosenOpt) {
+        return {
+          cmd: nnRes.chosenOpt.cmd,
+          chosenOption: nnRes.chosenOpt,
+          scoredOptions: (nnRes.scoredOptions || searchLabeled).slice(0, 16),
+          totalOptions: legal.commands.length,
+          discoveredNovel: !!sRes.discoveredNovel,
+          seat,
+          phase: state.phase,
+          pendingType: legal.pendingType,
+          brainLabel
+        };
+      }
+    }
+  }
+
   const useNNSearch = !opts._inSearch && !opts.training && (!!opts.nnSearch || isNNSearchBrain(brainId));
   if (hasNativeNetlistNN && (!opts.training || !opts.learnFromHeuristic)) {
     const nnRes = useNNSearch
       ? searchNNDiscovery(state, seat, nn, legal.commands, {
+          mode: searchMode,
           evalLive: !!opts.evalLive,
           handLimitMode: state.handLimitMode || '10-7',
-          maxCandidates: opts.searchCandidates || 5,
-          determinizations: opts.searchDets || 3,
-          maxPlies: opts.searchPlies || 9
+          maxCandidates: opts.searchCandidates || null,
+          determinizations: opts.searchDets || null,
+          maxPlies: opts.searchPlies || null
         })
       : nn.selectNetlistCommand(state, seat, legal.commands, null, {
           training: !!opts.training,
@@ -1119,15 +1183,13 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
 
   scored.sort((a, b) => b.score - a.score);
 
-  // Heuristic D7 Lookahead: determinized end-of-round search via the exact Unified Netlist Engine!
-  // Used for heuristic_7 play AND as the upgraded teacher base when training NN with teacherDepth >= 7!
+  // Heuristic D7 Lookahead (Fast & Deep): determinized lookahead via the exact Unified Netlist Engine!
   const wantD7Teacher = hasNativeNetlistNN && opts.training && opts.learnFromHeuristic && (opts.teacherDepth || 6) >= 7;
   const wantD7Play = !hasNativeNetlistNN && depth >= 7;
   if (!opts._inSearch && (wantD7Play || wantD7Teacher) && scored.length >= 2) {
+    const d7Mode = wantD7Teacher ? 'fast' : searchMode;
     const d7Res = searchHeuristicD7(state, seat, scored, chooseNetlistAICommand, {
-      maxCandidates: wantD7Teacher ? 3 : 4,
-      determinizations: wantD7Teacher ? 2 : 3,
-      maxPlies: wantD7Teacher ? 8 : 10
+      mode: d7Mode
     });
     if (d7Res?.scored?.length) {
       if (wantD7Teacher) {
@@ -1222,7 +1284,9 @@ export function runUnifiedSimGame({
   trainSeat = null,
   deferTrain = false,
   teacherDepth = 6,
-  nnSearch = false
+  nnSearch = false,
+  searchMode = 'fast',
+  selfDistillSearch = false
 } = {}) {
   const effNNBank = nnBank ? (nn ? { nn, ...nnBank } : nnBank) : (nn ? { nn } : null);
 
@@ -1327,12 +1391,14 @@ export function runUnifiedSimGame({
       evalLive: true,
       learnFromHeuristic: !!learnFromHeuristic,
       teacherDepth,
+      selfDistillSearch: !!selfDistillSearch,
       exploreRate: exploreRate != null ? exploreRate : (learner.nn.epsilon ?? 0.08),
       trajectory: learner.trajectory,
       rng: () => detUnit(state, actingSeat, steps + 997)
     } : {
       evalLive: !!evalLive,
-      nnSearch: !!nnSearch
+      nnSearch: !!nnSearch,
+      searchMode
     };
     const decision = chooseNetlistAICommand(state, brainId, effNNBank, aiOpts);
     if (!decision.cmd) break;

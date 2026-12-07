@@ -22,6 +22,7 @@
 import {
   TIER_DIMS,
   extractObs,
+  buildActionContext,
   encodeNetlistAction,
   encodeAction
 } from './featuresRL.js';
@@ -474,10 +475,11 @@ export class BrowserRLNet {
     const K = scoredCommands.length;
     const actFeats = new Array(K);
     const logits = new Float32Array(K);
+    const actCtx = buildActionContext(state, seat, scoredCommands);
     let maxL = -Infinity;
 
     for (let i = 0; i < K; i++) {
-      const af = encodeNetlistAction(this.tier, state, seat, scoredCommands[i], scoredCommands);
+      const af = encodeNetlistAction(this.tier, state, seat, scoredCommands[i], scoredCommands, actCtx);
       actFeats[i] = af;
       const sc = this._scoreAction(enc.sPart, af, activeW, false);
       logits[i] = sc.logit;
@@ -527,10 +529,11 @@ export class BrowserRLNet {
       let sumCanon = 0;
       for (let i = 0; i < K; i++) sumCanon += Math.exp(clamp(logits[i] - maxL, -20, 0));
       const oldLogProb = (logits[chosenIdx] - maxL) - Math.log(sumCanon || 1);
+      const isSearchTarget = !!teacherOpt?._isSearchTarget;
       const teacherIdx = teacherOpt?.cmd
         ? scoredCommands.findIndex(o => o.cmd === teacherOpt.cmd)
         : -1;
-      // Soft teacher policy distribution (T_teacher=22): gentle on near-ties, zero tolerance for -200pt blunders!
+      // Soft teacher policy distribution (T_teacher=10 for heuristic, T=15 for AlphaZero search targets)
       let teacherProbs = null;
       if (teacherIdx >= 0 && typeof scoredCommands[0]?.score === 'number') {
         let maxS = -Infinity;
@@ -541,7 +544,7 @@ export class BrowserRLNet {
         if (Number.isFinite(maxS)) {
           teacherProbs = new Float32Array(K);
           let tSum = 0;
-          const invTT = 1 / 10;
+          const invTT = isSearchTarget ? (1 / 15) : (1 / 10);
           for (let i = 0; i < K; i++) {
             const sc = Number(scoredCommands[i].score);
             const e = Number.isFinite(sc) ? Math.exp(clamp((sc - maxS) * invTT, -20, 0)) : 0;
@@ -564,6 +567,7 @@ export class BrowserRLNet {
         value: enc.value,
         teacherIdx,
         teacherProbs,
+        isSearchTarget,
         reward: 0
       });
     }
@@ -598,9 +602,10 @@ export class BrowserRLNet {
     const enc = this._encodeState(x, activeW);
     const K = legalCommands.length;
     const logits = new Float32Array(K);
+    const actCtx = buildActionContext(state, seat, legalCommands);
     let maxL = -Infinity;
     for (let i = 0; i < K; i++) {
-      const af = encodeNetlistAction(this.tier, state, seat, legalCommands[i], legalCommands);
+      const af = encodeNetlistAction(this.tier, state, seat, legalCommands[i], legalCommands, actCtx);
       const sc = this._scoreAction(enc.sPart, af, activeW, false);
       logits[i] = sc.logit;
       if (sc.logit > maxL) maxL = sc.logit;
@@ -731,6 +736,7 @@ export class BrowserRLNet {
             oldLogProb: item.oldLogProb,
             teacherIdx: item.teacherIdx,
             teacherProbs: item.teacherProbs || null,
+            isSearchTarget: !!item.isSearchTarget,
             ret: item.ret,
             advNorm: 0,
             useTeacher: true
@@ -756,9 +762,10 @@ export class BrowserRLNet {
     const stdAdv = Math.sqrt(varAdv / transitions.length) + 1e-6;
     for (const tr of transitions) tr.advNorm = clamp((tr.adv - meanAdv) / stdAdv, -3.5, 3.5);
 
-    // Clean Two-Stage Schedule:
-    // Stage 1: Pure Soft Teacher Distillation + Value MSE (ZERO PPO noise fighting CE!)
-    // Stage 2: Paired-Seed KL-Anchored PPO with BC annealed smoothly 0.25 -> 0.0 so RL beats D6/D7!
+    // Clean Two-Stage Schedule + #5 AlphaZero Search Distillation:
+    // Stage 1: Soft Teacher Distillation + Value MSE (ZERO PPO noise fighting CE!)
+    // Stage 2: Paired-Seed KL-Anchored PPO + AlphaZero Search Distillation (0.85 weight on
+    //          NN's own Discovery Search targets so the fast Policy-Only NN learns >50% moves!)
     const epCount = this.gamesTrained;
     const mastered = (this.bestValRate || 0) >= 0.48;
     const inStage1 = anyTeacher && !mastered && epCount <= 300;
@@ -793,7 +800,9 @@ export class BrowserRLNet {
         // 1. Fresh on-policy batch
         for (let bi = start; bi < end; bi++) {
           const tr = transitions[idxOrder[bi]];
-          const stats = this._accumulateTransitionGrad(tr, ppoWeight, tr.useTeacher ? bcWeight : 0, useKlAnchor);
+          // AlphaZero #5: NN's own Discovery Search targets get strong 0.85 distillation weight in Stage 2!
+          const stepBcW = tr.isSearchTarget ? 0.85 : (tr.useTeacher ? bcWeight : 0);
+          const stats = this._accumulateTransitionGrad(tr, ppoWeight, stepBcW, useKlAnchor);
           if (stats.ceLoss != null) { ceSum += stats.ceLoss; ceCnt++; if (stats.top1) top1Hits++; }
           vLossSum += stats.valLoss;
           entSum += stats.entropy;
@@ -801,14 +810,17 @@ export class BrowserRLNet {
           batchLen++;
         }
 
-        // 2. Replay mini-batch (balanced cross-pathway distillation across all 22 Pathways & 22 Chaos cards!)
-        if (anyTeacher && bcWeight > 0.05 && this._replayBuf.length >= 64) {
+        // 2. Replay mini-batch (balanced cross-pathway distillation + AlphaZero search memories!)
+        if ((anyTeacher || this._replayBuf.length >= 64) && this._replayBuf.length >= 64) {
           const repN = Math.min(48, Math.floor((end - start) * 0.75));
           const rLen = this._replayBuf.length;
           for (let ri = 0; ri < repN; ri++) {
             const rtr = this._replayBuf[nextRandInt(rLen)];
-            this._accumulateTransitionGrad(rtr, 0, bcWeight, false);
-            batchLen++;
+            const repW = rtr.isSearchTarget ? 0.65 : bcWeight;
+            if (repW > 0.05) {
+              this._accumulateTransitionGrad(rtr, 0, repW, false);
+              batchLen++;
+            }
           }
         }
 
