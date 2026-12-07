@@ -1,15 +1,55 @@
 /**
- * Feature extractors for browser RL tiers:
- *   Small  16 · Medium 40 · Large 100
+ * Fogged State & Relational Action Feature Extractors for Browser Actor-Critic RL (v3).
+ *
+ * Tiers:
+ *   - Small  : obs=64,  h1=64,  h2=32, act=52, actHid=48  (~10.5K params)
+ *   - Medium : obs=92,  h1=96,  h2=48, act=54, actHid=56  (~19.8K params)
+ *   - Large  : obs=140, h1=128, h2=64, act=56, actHid=64  (~35.1K params)
+ *
+ * Every tier receives rich, strictly fog-respecting game state + relational action features:
+ *  - Fog-legal unseen card counting (remaining p.seq, nextSeq, 10s, Aces/2s, Knights/Queens)
+ *  - Multi-step BAG pipeline (hand+bag plan, nextSeq / seq-2 preloading, dead Bag eviction)
+ *  - Rule-derived 198-Ability Effect Archetypes (parsed directly from PATHWAYS ability text)
+ *  - Exact 5-bit Major Arcana Chaos ID + fixed reactive INTERRUPT (PASS vs Block vs FIG vs :z vs :X)
+ * with ZERO heuristic score leakage!
  */
-import { SUITS, getCardSuit } from '../../data/constants.js';
-import { getHandLimit, findValidAscensionSubset } from '../../utils/rules.js';
+import { PATHWAYS, SUITS, getCardSuit } from '../../data/constants.js';
+import { cardCode, isNumberCard, isFaceCard } from '../../utils/cards.js';
+import {
+  getHandLimit,
+  getUndigestedCost,
+  findValidAscensionSubset,
+  evaluateTrickWinner
+} from '../../utils/rules.js';
 
 export const TIER_DIMS = {
-  small: { inSize: 16, hidSize: 24, outSize: 8 },
-  medium: { inSize: 40, hidSize: 48, outSize: 20 },
-  large: { inSize: 100, hidSize: 96, outSize: 40 }
+  small:  { inSize: 64,  hidSize: 64,  h2Size: 32, actSize: 52, actHidSize: 48, outSize: 52 },
+  medium: { inSize: 92,  hidSize: 96,  h2Size: 48, actSize: 54, actHidSize: 56, outSize: 54 },
+  large:  { inSize: 140, hidSize: 128, h2Size: 64, actSize: 56, actHidSize: 64, outSize: 56 }
 };
+
+// ============================================================================
+// RULE-DERIVED 198-ABILITY EFFECT ARCHETYPES (parsed from PATHWAYS text, zero heuristics!)
+// ============================================================================
+const ABILITY_ARCHETYPE = new Map();
+for (const pw of PATHWAYS) {
+  for (let seq = 1; seq <= 9; seq++) {
+    const s = pw.seqs?.[seq];
+    if (!s?.tag) continue;
+    const txt = String(s.ability || '');
+    const drawsCards = /\b(draw|take|pull|search|steal|reclaim|retrieve|scry|reveal the top|add .* to hand|gives you)\b/i.test(txt) ? 1 : 0;
+    const attacksOpp = /\b(destroy|force|opponent.*discard|every opponent.*loses|rival.*bag|rival.*hand|steal|penalty|halve|abolish|lock|forbid|swap 1 .* opponent)\b/i.test(txt) ? 1 : 0;
+    const modifiesOwnBag = /\b(your bag|own bag|into bag|into your bag|from your bag|bag card|replacing 1 if full|tuck)\b/i.test(txt) ? 1 : 0;
+    const boostsTrick = /(\+\d\b|\btrump\b|\bwin\b|\binvert\b|\btrick value\b|\blead\b|\bdouble\b|\bdisguise\b|\bcounts as\b)/i.test(txt) ? 1 : 0;
+    const costsHandCard = /\b(discard 1|give 1|sacrifice|swap 1 hand|put 1 card from your hand)\b/i.test(txt) ? 1 : 0;
+    ABILITY_ARCHETYPE.set(s.tag, { drawsCards, attacksOpp, modifiesOwnBag, boostsTrick, costsHandCard });
+  }
+}
+
+export function getAbilityArchetype(pathwayId, seq) {
+  const tag = PATHWAYS[pathwayId]?.seqs?.[seq]?.tag;
+  return (tag && ABILITY_ARCHETYPE.get(tag)) || { drawsCards: 0, attacksOpp: 0, modifiesOwnBag: 0, boostsTrick: 0, costsHandCard: 0 };
+}
 
 export function cardUidId(c) {
   if (!c) return -1;
@@ -19,84 +59,179 @@ export function cardUidId(c) {
   return s * 14 + Math.max(0, Math.min(13, (c.rank || 1) - 1));
 }
 
-/** Fogged zone for each of the 78 cards (Large card channels). */
 export const CARD_LOC = {
-  DECK_OR_UNKNOWN: 0, // deck or hidden (opp private)
+  DECK_OR_UNKNOWN: 0,
   SELF_HAND: 1,
   SELF_BAG: 2,
-  OPP_HAND: 3,        // only when revealed / known
-  OPP_BAG: 4,       // only when revealed / known
+  OPP_HAND: 3,
+  OPP_BAG: 4,
   GRAVE: 5,
   TRUMP: 6,
-  CENTER: 7           // center draft
+  CENTER: 7
 };
 export const CARD_LOC_N = 8;
 
-function phaseOneHot(phase, n = 5) {
-  const p = String(phase || '').toUpperCase();
-  const v = new Array(n).fill(0);
-  if (p.includes('BAG')) v[0] = 1;
-  else if (p.includes('DRAFT')) v[1] = 1;
-  else if (p.includes('REWARD') || p.includes('GAMBLE')) v[3] = 1;
-  else if (p.includes('ASCEND')) v[4] = 1;
-  else v[2] = 1; // trick / default
-  return v;
+const SUIT_INDEX = { swords: 0, wands: 1, pentacles: 2, cups: 3 };
+
+function suitIdx(s) {
+  return SUIT_INDEX[s] ?? -1;
 }
 
-function phaseBucket(phase) {
-  const ph = String(phase || 'TRICK').toUpperCase();
-  if (ph.includes('BAG')) return 'pp';
-  if (ph.includes('DRAFT')) return 'pd';
-  if (ph.includes('REWARD') || ph.includes('GAMBLE')) return 'pr';
-  if (ph.includes('ASCEND')) return 'pa';
-  if (ph.includes('INTERRUPT')) return 'pi';
-  if (ph.includes('DISCARD') || ph.includes('TRIM')) return 'px';
-  return 'pt';
-}
-
-function seqRelBucket(state, seat) {
-  const p = state?.players?.[seat];
-  const opp = (state.players || []).find(o => o.id !== seat);
-  const mySeq = p?.seq ?? 9;
-  const oppSeq = opp?.seq ?? 9;
-  return mySeq < oppSeq ? 'lead' : mySeq > oppSeq ? 'trail' : 'same';
-}
-
-function trumpTypeBucket(state) {
-  if (!state.trumpCard) return 'tnone';
-  if (state.trumpCard.type === 'major') return 'tmaj';
-  const s = getCardSuit(state.trumpCard) || state.trumpCard.suit;
-  return s === 'swords' ? 'tS' : s === 'wands' ? 'tW' : s === 'pentacles' ? 'tP' : s === 'cups' ? 'tC' : 'tnone';
-}
-
-function roundBucket(round) {
-  const r = round || 1;
-  return r < 10 ? 're' : r < 20 ? 'rm' : 'rl';
-}
-
-function actingPairBucket(state, seat) {
-  const p = state?.players?.[seat];
-  const opp = (state.players || []).find(o => o.id !== seat);
-  const a = p?.actingDone ? 1 : 0;
-  const b = opp?.actingDone ? 1 : 0;
-  return `a${a}${b}`; // 00,01,10,11
+/** Minimum distance from any non-empty Bag subset sum to target seq (0 = ready!). */
+function bagMinGap(bag, seq, mods = {}) {
+  if (!bag?.length) return Math.min(9, seq);
+  if (findValidAscensionSubset(bag, seq, mods)) return 0;
+  const nums = [];
+  for (const c of bag) {
+    if (isNumberCard(c)) nums.push(c.rank);
+    else if (c.type === 'minor' && c.rank === 10 && mods?.astronomerWild) nums.push(1);
+  }
+  if (!nums.length) return Math.min(9, seq);
+  let bestGap = seq;
+  const m = 1 << Math.min(nums.length, 6);
+  for (let mask = 1; mask < m; mask++) {
+    let sum = 0;
+    for (let i = 0; i < Math.min(nums.length, 6); i++) {
+      if (mask & (1 << i)) sum += nums[i];
+    }
+    const g = Math.abs(seq - sum);
+    if (g < bestGap) bestGap = g;
+  }
+  return Math.min(9, bestGap);
 }
 
 /**
- * Build fogged location map for all 78 cards from seat's POV.
- * Public zones (grave, trump, center) are known; opp hand/bag only if revealed sets exist.
+ * Rule-based check: can `bag + hand` form a legal ascension subset for `targetSeq`
+ * using at most `maxSlots` total Bag cards? Returns Set of hand card uids needed (or null).
  */
+function findHandBagPlanUids(bag, hand, targetSeq, mods = {}) {
+  const maxP = mods?.maxBag || 3;
+  if (targetSeq < 1 || maxP <= 0) return null;
+  if (findValidAscensionSubset(bag || [], targetSeq, mods)) return new Set();
+  const bPool = (bag || []).filter(c => c.type === 'minor' && (c.rank <= 10 || (mods?.alchemistFaceWild && isFaceCard(c))));
+  const hPool = (hand || []).filter(c => c.type === 'minor' && (c.rank <= 10 || (mods?.alchemistFaceWild && isFaceCard(c))));
+  if (hPool.length === 0) return null;
+
+  // 1-card from hand + subset of bag
+  for (const hc of hPool) {
+    if (findValidAscensionSubset([hc], targetSeq, mods)) return new Set([hc.uid]);
+    for (let i = 0; i < bPool.length; i++) {
+      if (findValidAscensionSubset([bPool[i], hc], targetSeq, mods)) return new Set([hc.uid]);
+      if (maxP >= 3) {
+        for (let j = i + 1; j < bPool.length; j++) {
+          if (findValidAscensionSubset([bPool[i], bPool[j], hc], targetSeq, mods)) return new Set([hc.uid]);
+        }
+      }
+    }
+  }
+  // 2-cards from hand (+ optional 1 from bag) if hand stays >=1 or we can tuck 2
+  if (maxP >= 2 && hPool.length >= 2) {
+    for (let i = 0; i < hPool.length; i++) {
+      for (let j = i + 1; j < hPool.length; j++) {
+        const pair = [hPool[i], hPool[j]];
+        if (findValidAscensionSubset(pair, targetSeq, mods)) return new Set([hPool[i].uid, hPool[j].uid]);
+        if (maxP >= 3) {
+          for (const bc of bPool) {
+            if (findValidAscensionSubset([bc, ...pair], targetSeq, mods)) return new Set([hPool[i].uid, hPool[j].uid]);
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Count fog-legal visible copies of each minor rank (1..14) from `seat`'s POV. */
+function countSeenRanks(state, seat) {
+  const seen = new Uint8Array(15);
+  const mark = (c) => {
+    if (c && c.type === 'minor' && c.rank >= 1 && c.rank <= 14) seen[c.rank]++;
+  };
+  const me = state?.players?.[seat];
+  for (const c of me?.hand || []) mark(c);
+  for (const c of me?.bag || []) mark(c);
+  for (const c of state?.grave || []) mark(c);
+  if (state?.trumpCard) mark(state.trumpCard);
+  for (const c of state?.centerDraft || []) mark(c);
+  for (const tp of state?.trickPlays || []) mark(tp?.card);
+  return seen;
+}
+
+/** Check whether playing `card` into the current trick would currently take the lead. */
+function cardBeatsCurrentTrick(state, seat, card) {
+  if (!card || card.type === 'major') return false;
+  const p = state.players?.[seat];
+  if (!p) return false;
+  const plays = state.trickPlays || [];
+  const rm = state.roundMods || {};
+  const m = p.mods || {};
+  const isFace = isFaceCard(card);
+  if (isFace && !(m.ironBloodedKnight && (card.rank === 12 || card.rank === 14)) && !(m.knowledgeMoorKing && card.rank === 14)) {
+    return false;
+  }
+  let effSuit = getCardSuit(card);
+  if (m.disguiseSuit && SUIT_INDEX[m.disguiseSuit] != null) effSuit = m.disguiseSuit;
+  else if (m.copyTrickSuit && SUIT_INDEX[m.copyTrickSuit] != null) effSuit = m.copyTrickSuit;
+  else if (m.countsAsTrump && state.trumpCard) effSuit = getCardSuit(state.trumpCard) || effSuit;
+  else if (m.cupsAreTrump && card.suit === 'cups' && state.trumpCard) effSuit = getCardSuit(state.trumpCard) || effSuit;
+  else if (m.seafarerLeadTrump && plays.length === 0 && state.trumpCard) effSuit = getCardSuit(state.trumpCard) || effSuit;
+
+  let effValue = card.rank;
+  let isTenOverride = card.rank === 10 && !rm.noTenOverride && !rm.abolishTrump;
+  if (m.degenerateTen) { effValue = 10; isTenOverride = true; }
+  else if (m.ironBloodedKnight && (card.rank === 12 || card.rank === 14)) { effValue = 11; }
+  else if (m.knowledgeMoorKing && card.rank === 14) { effValue = 10; }
+  else if (card.rank <= 9) {
+    let bonus = m.trickBonus || 0;
+    if (m.barbarianLowBonus && card.rank <= 6) bonus += m.barbarianLowBonus;
+    if (m.folkLeadExtra && plays.length === 0) bonus += m.folkLeadExtra;
+    if (m.nightOwlLastBonus && plays.length >= (state.trickOrder?.length || 2) - 1) bonus += 1;
+    if (m.biologistBagBonus) bonus += Math.min(4, p.bag?.length || 0);
+    if (m.sunBoost && (card.suit === 'cups' || card.suit === 'pentacles')) bonus += m.sunBoost;
+    if (m.worldTrickBonus) bonus += m.worldTrickBonus;
+    if (m.corpseTopGraveBonus && state.grave?.[0] && getCardSuit(state.grave[0]) === effSuit) bonus += m.corpseTopGraveBonus;
+    if (m.jackpotBoost && state.trumpCard && (effSuit === getCardSuit(state.trumpCard) || card.rank === state.trumpCard.rank)) {
+      effValue = Math.min(10, effValue + 4);
+    } else {
+      effValue = Math.min(9, effValue + bonus);
+    }
+    const pen = (m.trickPenalty || 0) + (m.nonTrumpPenalty && effSuit !== getCardSuit(state.trumpCard) ? m.nonTrumpPenalty : 0);
+    effValue = Math.max(1, effValue - pen);
+    if (m.entropyHalve) effValue = Math.max(1, Math.floor(effValue / 2));
+  }
+
+  const candPlay = {
+    playerId: seat,
+    card,
+    effSuit,
+    effValue,
+    isTenOverride,
+    countsAsLead: !!m.countsAsLead,
+    winsTies: !!m.winsTies,
+    astronomerTenAsAce: !!(m.astronomerWild && card.rank === 10),
+    ironBloodedWin: !!(m.ironBloodedKnight && (card.rank === 12 || card.rank === 14)),
+    knowledgeMoorWin: !!(m.knowledgeMoorKing && card.rank === 14)
+  };
+  if (plays.length === 0) {
+    const ts = state.trumpCard ? getCardSuit(state.trumpCard) : null;
+    return isTenOverride || effValue >= 8 || (ts && effSuit === ts && effValue >= 5);
+  }
+  const simPlays = [...plays, candPlay];
+  const winner = evaluateTrickWinner(simPlays, state.trumpCard, rm);
+  return winner?.playerId === seat;
+}
+
+/** Build fogged 78-card location map from seat's POV (kept for compatibility). */
 export function buildCardLocations(state, seat) {
-  const loc = new Uint8Array(78); // default 0 = deck/unknown
+  const loc = new Uint8Array(78);
   const mark = (c, code) => {
     const id = cardUidId(c);
     if (id >= 0 && id < 78) loc[id] = code;
   };
   const me = state?.players?.[seat];
-  const opp = (state.players || []).find(o => o.id !== seat);
+  const opp = (state?.players || []).find(o => o.id !== seat);
   for (const c of me?.hand || []) mark(c, CARD_LOC.SELF_HAND);
   for (const c of me?.bag || []) mark(c, CARD_LOC.SELF_BAG);
-  // Revealed opponent cards (optional arrays on state / player)
   const knownHand = state?.knownOppHands?.[opp?.id] || opp?.knownHand || [];
   const knownBag = state?.knownOppBags?.[opp?.id] || opp?.knownBag || [];
   for (const c of knownHand) mark(c, CARD_LOC.OPP_HAND);
@@ -104,150 +239,217 @@ export function buildCardLocations(state, seat) {
   for (const c of state?.grave || []) mark(c, CARD_LOC.GRAVE);
   if (state?.trumpCard) mark(state.trumpCard, CARD_LOC.TRUMP);
   for (const c of state?.centerDraft || []) mark(c, CARD_LOC.CENTER);
-  // Cards currently in the trick pile (treat as public / grave-bound)
   for (const tp of state?.trickPlays || []) {
     if (tp?.card) mark(tp.card, CARD_LOC.GRAVE);
   }
   return loc;
 }
 
-/** Small ~16: phase / seq / trump / tempo — mirrors classic Easy board vector. */
-export function extractSmall(state, seat, handLimitMode = '10-7') {
+/**
+ * Shared 64-dim core fogged state vector (used by Small, and prefix of Medium & Large).
+ */
+function fillCoreObs(v, state, seat, handLimitMode = '10-7') {
   const p = state?.players?.[seat];
-  if (!p) return new Array(16).fill(0);
+  if (!p) return;
   const opps = (state.players || []).filter(o => o.id !== seat);
+  const bestOpp = opps.length
+    ? opps.reduce((best, o) => (o.seq < best.seq ? o : best), opps[0])
+    : null;
   const cap = getHandLimit(p.seq, handLimitMode);
-  const canAsc = findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 1 : 0;
-  const bestOpp = opps.length ? Math.min(...opps.map(o => o.seq)) : 9;
-  const avgHand = opps.length ? opps.reduce((a, o) => a + (o.hand?.length || 0), 0) / opps.length : 5;
-  const avgBag = opps.length ? opps.reduce((a, o) => a + (o.bag?.length || 0), 0) / opps.length : 1;
-  const majors = (p.hand || []).filter(c => c.type === 'major').length;
-  const trumpR = state.trumpCard?.type === 'major' ? 0.75 : ((state.trumpCard?.rank || 5) / 14);
-  return [
-    (p.seq ?? 9) / 9,
-    Math.min(1, (p.hand?.length || 0) / 10),
-    (p.bag?.length || 0) / 3,
-    p.actingDone ? 1 : 0,
-    Math.min(1, (p.abilityCastsThisSeq || p.ability_casts || 0) / 3),
-    canAsc,
-    Math.min(1, (state.deck?.length || 0) / 78),
-    Math.min(1, (state.grave?.length || 0) / 78),
-    trumpR,
-    ((state.trickPlays?.[0]?.card?.rank) || 0) / 10,
-    bestOpp / 9,
-    Math.min(1, avgHand / 10),
-    avgBag / 3,
-    Math.min(1, (state.round || 1) / 25),
-    cap / 10,
-    Math.min(1, majors / 3)
-  ];
+  const ascPool = p.mods?.handAscend ? [...(p.bag || []), ...(p.hand || [])] : (p.bag || []);
+  const readySubset = findValidAscensionSubset(ascPool, p.seq, p.mods || {});
+  const canAsc = readySubset ? 1 : 0;
+  const undigCost = getUndigestedCost(p);
+  const trumpSuit = state.trumpCard ? getCardSuit(state.trumpCard) : null;
+  const plays = state.trickPlays || [];
+  const rm = state.roundMods || {};
+
+  // [0..9] Core game progress & resource ratios
+  v[0] = (p.seq ?? 9) / 9;
+  v[1] = (bestOpp?.seq ?? 9) / 9;
+  v[2] = ((bestOpp?.seq ?? 9) - (p.seq ?? 9)) / 9; // positive = I am ahead!
+  v[3] = Math.min(1.2, (p.hand?.length || 0) / Math.max(1, cap));
+  v[4] = Math.min(1.5, (p.bag?.length || 0) / 3);
+  v[5] = Math.min(1.2, (bestOpp?.hand?.length || 0) / 8);
+  v[6] = Math.min(1.5, (bestOpp?.bag?.length || 0) / 3);
+  v[7] = Math.min(1, (state.deck?.length || 0) / 78);
+  v[8] = Math.min(1, (state.grave?.length || 0) / 40);
+  v[9] = Math.min(1, (state.round || 1) / 25);
+
+  // [10..19] Acting, digestion decay (v2.2), ability & turn status
+  v[10] = p.actingDone ? 1 : 0;
+  v[11] = bestOpp?.actingDone ? 1 : 0;
+  v[12] = Math.min(1, (p.seqRounds || 0) / 3);
+  v[13] = undigCost / 3;
+  v[14] = p.abilityUsed ? 1 : 0;
+  v[15] = bestOpp?.abilityUsed ? 1 : 0;
+  v[16] = canAsc;
+  v[17] = p.ascendedThisRound ? 1 : 0;
+  v[18] = p.skippedThisRound ? 1 : 0;
+  v[19] = bestOpp?.skippedThisRound ? 1 : 0;
+
+  // [20..26] Phase one-hot (7)
+  const ph = String(state.phase || '').toUpperCase();
+  if (state.pending) v[26] = 1;
+  else if (ph === 'BAG' || ph === 'BAG_ADD') v[20] = 1;
+  else if (ph === 'DRAFT') v[21] = 1;
+  else if (ph === 'TRICK') v[22] = 1;
+  else if (ph === 'TRICK_REWARD' || ph === 'GAMBLE') v[23] = 1;
+  else if (ph === 'ASCEND') v[24] = 1;
+  else v[25] = 1;
+
+  // [27..32] Trump Suit one-hot (5) + Trump rank
+  if (trumpSuit === 'swords') v[27] = 1;
+  else if (trumpSuit === 'wands') v[28] = 1;
+  else if (trumpSuit === 'pentacles') v[29] = 1;
+  else if (trumpSuit === 'cups') v[30] = 1;
+  else if (trumpSuit === 'major') v[31] = 1;
+  v[32] = state.trumpCard?.type === 'minor' ? (state.trumpCard.rank || 0) / 14 : (state.trumpCard ? 0.75 : 0);
+
+  // [33..43] Current Trick state
+  const nOrder = Math.max(2, state.trickOrder?.length || state.players?.length || 2);
+  v[33] = plays.length / nOrder;
+  v[34] = plays.length === 0 ? 1 : 0;
+  v[35] = plays.length >= nOrder - 1 ? 1 : 0;
+  if (plays.length > 0) {
+    const leadS = plays[0].effSuit || getCardSuit(plays[0].card);
+    const lsi = suitIdx(leadS);
+    if (lsi >= 0) v[36 + lsi] = 1;
+    const curW = evaluateTrickWinner(plays, state.trumpCard, rm);
+    if (curW) {
+      v[40] = Math.min(1.1, (curW.effValue || 0) / 10);
+      v[41] = trumpSuit && curW.effSuit === trumpSuit ? 1 : 0;
+      v[42] = curW.isTenOverride ? 1 : 0;
+      v[43] = curW.playerId === seat ? 1 : 0;
+    }
+  }
+
+  // [44..47] Bag math & composition
+  let bagSum = 0, bagNums = 0, hasPage = 0;
+  for (const c of p.bag || []) {
+    if (isNumberCard(c)) { bagSum += c.rank; bagNums++; }
+    else if (c.type === 'minor' && c.rank === 11) hasPage = 1;
+  }
+  v[44] = Math.min(1.5, bagSum / 14);
+  v[45] = bagMinGap(ascPool, p.seq, p.mods || {}) / 9;
+  v[46] = hasPage;
+  v[47] = Math.min(1, bagNums / 3);
+
+  // [48..55] Hand composition (suits, faces, majors, 10s, trump matches)
+  let cS = 0, cW = 0, cP = 0, cC = 0, cFace = 0, cMaj = 0, cTen = 0, cTrump = 0;
+  for (const c of p.hand || []) {
+    if (c.type === 'major') {
+      cMaj++;
+    } else {
+      if (c.suit === 'swords') cS++;
+      else if (c.suit === 'wands') cW++;
+      else if (c.suit === 'pentacles') cP++;
+      else if (c.suit === 'cups') cC++;
+      if (c.rank >= 11) cFace++;
+      if (c.rank === 10) cTen++;
+      if (trumpSuit && c.suit === trumpSuit) cTrump++;
+    }
+  }
+  v[48] = Math.min(1, cS / 4);
+  v[49] = Math.min(1, cW / 4);
+  v[50] = Math.min(1, cP / 4);
+  v[51] = Math.min(1, cC / 4);
+  v[52] = Math.min(1, cFace / 4);
+  v[53] = Math.min(1, cMaj / 3);
+  v[54] = Math.min(1, cTen / 2);
+  v[55] = Math.min(1, cTrump / 4);
+
+  // [56..63] Fog-legal Card Counting & Multi-Step Pipeline Status (v3!)
+  const seen = countSeenRanks(state, seat);
+  const mySeq = Math.max(1, Math.min(9, p.seq || 9));
+  const nextSeq = Math.max(1, mySeq - 1);
+  v[56] = Math.max(0, 4 - seen[mySeq]) / 4; // unseen exact seq keys in deck/opp
+  v[57] = Math.max(0, 4 - seen[nextSeq]) / 4; // unseen nextSeq keys
+  v[58] = Math.max(0, 4 - seen[10]) / 4; // unseen 10 wildcards
+  v[59] = Math.max(0, 8 - seen[1] - seen[2]) / 8; // unseen Aces & Twos
+  v[60] = Math.max(0, 8 - seen[12] - seen[13]) / 8; // unseen Knights & Queens
+  const planUids = !canAsc ? findHandBagPlanUids(p.bag, p.hand, mySeq, p.mods || {}) : null;
+  v[61] = (canAsc || (planUids !== null)) ? 1 : 0; // hand+bag already solves current seq!
+  if (readySubset && mySeq > 1) {
+    const usedUids = new Set(readySubset.map(c => c.uid));
+    const extraBag = (p.bag || []).filter(c => !usedUids.has(c.uid));
+    v[62] = findValidAscensionSubset(extraBag, nextSeq, p.mods || {}) ? 1 : 0; // nextSeq already preloaded in Bag!
+  }
+  v[63] = (bestOpp && bestOpp.seq <= 3 && (bestOpp.bag?.length || 0) >= 1) ? 1 : 0; // imminent rival finish threat!
 }
 
-/**
- * Medium ~40: discrete board buckets (not raw card IDs).
- * Designed so memory hash ≈ same factors the net sees.
- */
-export function extractMedium(state, seat, handLimitMode = '10-7') {
-  const p = state?.players?.[seat];
-  const v = new Array(40).fill(0);
-  if (!p) return v;
-  const opp = (state.players || []).find(o => o.id !== seat);
-  const loc = buildCardLocations(state, seat);
-
-  // 0-2 seq relative one-hot
-  const rel = seqRelBucket(state, seat);
-  if (rel === 'lead') v[0] = 1;
-  else if (rel === 'same') v[1] = 1;
-  else v[2] = 1;
-  // 3-4 hand size
-  v[(p.hand?.length || 0) >= 4 ? 4 : 3] = 1;
-  // 5-6 bag
-  v[(p.bag?.length || 0) > 0 ? 6 : 5] = 1;
-  // 7-10 acting pair one-hot (self×opp)
-  const ai = (p.actingDone ? 2 : 0) + (opp?.actingDone ? 1 : 0);
-  v[7 + ai] = 1;
-  // 11-16 phase (6)
-  const pb = phaseBucket(state.phase);
-  const phaseIdx = { pp: 0, pd: 1, pt: 2, pr: 3, pa: 4, pi: 5, px: 5 }[pb] ?? 2;
-  v[11 + Math.min(5, phaseIdx)] = 1;
-  // 17-19 round
-  const rb = roundBucket(state.round);
-  v[rb === 're' ? 17 : rb === 'rm' ? 18 : 19] = 1;
-  // 20-25 trump type
-  const tb = trumpTypeBucket(state);
-  const tMap = { tS: 0, tW: 1, tP: 2, tC: 3, tmaj: 4, tnone: 5 };
-  v[20 + (tMap[tb] ?? 5)] = 1;
-  // 26-27 opp hand size bucket
-  v[(opp?.hand?.length || 0) >= 4 ? 27 : 26] = 1;
-  // 28-29 opp bag
-  v[(opp?.bag?.length || 0) > 0 ? 29 : 28] = 1;
-  // 30 can ascend
-  v[30] = findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 1 : 0;
-  // 31 has major in hand
-  v[31] = (p.hand || []).some(c => c.type === 'major') ? 1 : 0;
-  // 32 has face in hand
-  v[32] = (p.hand || []).some(c => c.type === 'minor' && c.rank >= 11) ? 1 : 0;
-  // 33 ability used
-  v[33] = p.abilityUsed ? 1 : 0;
-  // 34-36 zone occupancy summaries from 78-card map
-  let selfH = 0, selfP = 0, graveN = 0, centerN = 0;
-  for (let i = 0; i < 78; i++) {
-    if (loc[i] === CARD_LOC.SELF_HAND) selfH++;
-    else if (loc[i] === CARD_LOC.SELF_BAG) selfP++;
-    else if (loc[i] === CARD_LOC.GRAVE) graveN++;
-    else if (loc[i] === CARD_LOC.CENTER) centerN++;
-  }
-  v[34] = Math.min(1, selfH / 10);
-  v[35] = Math.min(1, selfP / 3);
-  v[36] = graveN > 0 ? 1 : 0;
-  v[37] = centerN > 0 ? 1 : 0;
-  // 38-39 pathway coarse
-  v[38] = (p.pathwayId ?? 0) / 21;
-  v[39] = (opp?.pathwayId ?? 0) / 21;
+export function extractSmall(state, seat, handLimitMode = '10-7') {
+  const v = new Float32Array(TIER_DIMS.small.inSize);
+  fillCoreObs(v, state, seat, handLimitMode);
   return v;
 }
 
-/**
- * Large ~100:
- *   [0..77]  = fogged location of each card id / 7  (78×8 discrete channels)
- *   [78..99] = meta buckets (seq, acting, phase, round, trump, …)
- */
-export function extractLarge(state, seat, handLimitMode = '10-7') {
-  const v = new Array(100).fill(0);
+export function extractMedium(state, seat, handLimitMode = '10-7') {
+  const v = new Float32Array(TIER_DIMS.medium.inSize);
+  fillCoreObs(v, state, seat, handLimitMode);
   const p = state?.players?.[seat];
   if (!p) return v;
-  const opp = (state.players || []).find(o => o.id !== seat);
-  const loc = buildCardLocations(state, seat);
-  for (let i = 0; i < 78; i++) v[i] = (loc[i] || 0) / (CARD_LOC_N - 1);
 
-  const rel = seqRelBucket(state, seat);
-  v[78] = rel === 'lead' ? 1 : rel === 'same' ? 0.5 : 0;
-  v[79] = (p.hand?.length || 0) >= 4 ? 1 : 0;
-  v[80] = (p.bag?.length || 0) > 0 ? 1 : 0;
-  v[81] = p.actingDone ? 1 : 0;
-  v[82] = opp?.actingDone ? 1 : 0;
-  const pb = phaseBucket(state.phase);
-  const phaseIdx = { pp: 0, pd: 1, pt: 2, pr: 3, pa: 4, pi: 5, px: 6 }[pb] ?? 2;
-  v[83] = phaseIdx / 6;
-  const rb = roundBucket(state.round);
-  v[84] = rb === 're' ? 0 : rb === 'rm' ? 0.5 : 1;
-  const tb = trumpTypeBucket(state);
-  const tMap = { tS: 0, tW: 1, tP: 2, tC: 3, tmaj: 4, tnone: 5 };
-  v[85] = (tMap[tb] ?? 5) / 5;
-  v[86] = (opp?.hand?.length || 0) >= 4 ? 1 : 0;
-  v[87] = (opp?.bag?.length || 0) > 0 ? 1 : 0;
-  v[88] = findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 1 : 0;
-  v[89] = (p.hand || []).some(c => c.type === 'major') ? 1 : 0;
-  v[90] = p.abilityUsed ? 1 : 0;
-  v[91] = opp?.abilityUsed ? 1 : 0;
-  v[92] = (state.pending || state.pendingInteraction) ? 1 : 0;
-  v[93] = (state.centerDraft?.length || 0) > 0 ? 1 : 0;
-  v[94] = (state.grave?.length || 0) > 0 ? 1 : 0;
-  v[95] = (p.pathwayId ?? 0) / 21;
-  v[96] = (opp?.pathwayId ?? 0) / 21;
-  v[97] = Math.min(1, (p.seq ?? 9) / 9);
-  v[98] = Math.min(1, (opp?.seq ?? 9) / 9);
-  v[99] = seat === 0 ? 1 : 0;
+  // [64..85] Own Pathway one-hot (22)
+  const pid = p.pathwayId ?? 0;
+  if (pid >= 0 && pid < 22) v[64 + pid] = 1;
+
+  // [86..91] Top Grave suit (4) + round mods (invertTrick, abolishTrump/noTrump)
+  const topG = state.grave?.[0];
+  const gsi = topG ? suitIdx(getCardSuit(topG)) : -1;
+  if (gsi >= 0) v[86 + gsi] = 1;
+  v[90] = state.roundMods?.invertTrick ? 1 : 0;
+  v[91] = (state.roundMods?.abolishTrump || state.roundMods?.noTrumpChariot) ? 1 : 0;
+  return v;
+}
+
+export function extractLarge(state, seat, handLimitMode = '10-7') {
+  const v = new Float32Array(TIER_DIMS.large.inSize);
+  fillCoreObs(v, state, seat, handLimitMode);
+  const p = state?.players?.[seat];
+  if (!p) return v;
+  const opps = (state.players || []).filter(o => o.id !== seat);
+  const bestOpp = opps.length
+    ? opps.reduce((best, o) => (o.seq < best.seq ? o : best), opps[0])
+    : null;
+
+  // [64..85] Own Pathway one-hot (22)
+  const pid = p.pathwayId ?? 0;
+  if (pid >= 0 && pid < 22) v[64 + pid] = 1;
+
+  // [86..107] Leading Opponent Pathway one-hot (22)
+  const opid = bestOpp?.pathwayId ?? -1;
+  if (opid >= 0 && opid < 22) v[86 + opid] = 1;
+
+  // [108..117] Own Hand number rank histogram (ranks 1..10)
+  for (const c of p.hand || []) {
+    if (c.type === 'minor' && c.rank >= 1 && c.rank <= 10) {
+      v[108 + (c.rank - 1)] = Math.min(1, v[108 + (c.rank - 1)] + 0.5);
+    }
+  }
+
+  // [118..127] Own Bag number rank histogram (ranks 1..10)
+  for (const c of p.bag || []) {
+    if (c.type === 'minor' && c.rank >= 1 && c.rank <= 10) {
+      v[118 + (c.rank - 1)] = Math.min(1, v[118 + (c.rank - 1)] + 0.5);
+    }
+  }
+
+  // [128..133] Top Grave suit (4) + Grave top rank + round mods
+  const topG = state.grave?.[0];
+  const gsi = topG ? suitIdx(getCardSuit(topG)) : -1;
+  if (gsi >= 0) v[128 + gsi] = 1;
+  v[132] = topG?.type === 'minor' ? (topG.rank || 0) / 14 : (topG ? 0.75 : 0);
+  v[133] = state.roundMods?.invertTrick ? 1 : 0;
+
+  // [134..139] Active player buffs & table state
+  const m = p.mods || {};
+  v[134] = Math.min(1, (m.trickBonus || 0) / 4);
+  v[135] = (m.countsAsTrump || m.cupsAreTrump || m.seafarerLeadTrump) ? 1 : 0;
+  v[136] = (m.bagImmune || m.handImmune || m.shieldOnce) ? 1 : 0;
+  v[137] = (state.roundMods?.abolishTrump || state.roundMods?.noTrumpChariot) ? 1 : 0;
+  v[138] = Math.min(1, (state.centerDraft?.length || 0) / 4);
+  v[139] = p.mods?.usedAbil ? 1 : 0;
   return v;
 }
 
@@ -258,176 +460,403 @@ export function extractObs(tier, state, seat, handLimitMode = '10-7') {
 }
 
 /**
- * Encode a candidate decision into an action feature vector (length = outSize).
- * context: { kind, card, targetRel, phase }
+ * Rich relational action feature encoder for ANY legal Unified Netlist command (v3).
+ * Computes exact rule-based tactical relations purely from fogged board state
+ * (ZERO heuristic scores!).
  */
-export function encodeAction(tier, context = {}) {
-  const dim = TIER_DIMS[tier]?.outSize || 8;
-  const v = new Array(dim).fill(0);
-  const kind = context.kind || 'play';
-  const card = context.card;
-  const phase = String(context.phase || 'trick').toLowerCase();
+export function encodeNetlistAction(tier, state, seat, opt, allOpts = null) {
+  const dim = TIER_DIMS[tier]?.actSize || 52;
+  const v = new Float32Array(dim);
+  const p = state?.players?.[seat];
+  if (!p || !opt) return v;
 
-  if (tier === 'small') {
-    // [major, minor, instant, trick, bag, discard, ascend, gamble]
-    if (card?.type === 'major') v[0] = 1;
-    else if (card) v[1] = 1;
-    if (kind === 'chaos' || kind === 'ability' || kind === 'instant') v[2] = 1;
-    if (kind === 'play' || phase.includes('trick')) v[3] = 1;
-    if (kind === 'tuck' || kind === 'bag' || phase.includes('bag')) v[4] = 1;
-    if (kind === 'discard') v[5] = 1;
-    if (kind === 'ascend') v[6] = 1;
-    if (kind === 'gamble') v[7] = 1;
-    return v;
-  }
+  const cat = opt.category || '';
+  const cmd = opt.cmd || '';
+  const meta = opt.meta || {};
+  const findByCode = (list, code) => (code ? (list || []).find(c => cardCode(c) === code) || null : null);
 
-  if (tier === 'medium') {
-    // 0-3 suit, 4 rank, 5 major, 6 face, 7-11 phase, 12-14 target, 15 ability, 16 chaos,
-    // 17 tuck, 18 draft, 19 ascend/gamble
-    if (card?.type === 'major') {
-      v[5] = 1;
-      v[4] = (card.majorId || 0) / 21;
-    } else if (card) {
-      const si = SUITS.indexOf(card.suit);
-      if (si >= 0) v[si] = 1;
-      v[4] = (card.rank || 0) / 14;
-      if ((card.rank || 0) >= 11) v[6] = 1;
+  let kindIdx = 9; // default pass/choice
+  let card = null;
+  let targetId = meta.targetId ?? null;
+  let extraCards = null;
+  let interruptSub = 0; // 0=none, 1=blockFace, 0.75=fig, 0.5=ability, 0.25=chaos, -1=PASS
+
+  if (cat === 'bag') {
+    if (cmd.includes('+/')) {
+      kindIdx = 0; // tuck
+      card = findByCode(p.hand, meta.cardCode);
+    } else {
+      kindIdx = 1; // bag_evict
+      card = findByCode(p.bag, meta.cardCode);
     }
-    const ph = phaseOneHot(phase, 5);
-    for (let i = 0; i < 5; i++) v[7 + i] = ph[i];
-    const tr = context.targetRel;
-    if (tr != null && tr >= 0) v[12 + Math.min(2, tr)] = 1;
-    if (kind === 'ability') v[15] = 1;
-    if (kind === 'chaos' || kind === 'instant') v[16] = 1;
-    if (kind === 'tuck' || kind === 'bag') v[17] = 1;
-    if (kind === 'draft') v[18] = 1;
-    if (kind === 'ascend' || kind === 'gamble') v[19] = 1;
-    return v;
+  } else if (cat === 'draft') {
+    kindIdx = 2;
+    card = findByCode(state.centerDraft, meta.cardCode);
+  } else if (cat === 'play') {
+    kindIdx = 3;
+    card = findByCode(p.hand, meta.cardCode);
+  } else if (cat === 'ability') {
+    kindIdx = 4;
+  } else if (cat === 'chaos') {
+    kindIdx = 5;
+    const m = cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
+    const cid = m ? Number(m[1]) : null;
+    if (cid != null) card = (p.hand || []).find(c => c.type === 'major' && c.majorId === cid) || null;
+    if (targetId == null && m && m[2]) targetId = Number(m[2]) - 1;
+  } else if (cat === 'ascend') {
+    kindIdx = 6;
+    extraCards = (meta.cards || []).map(code => findByCode(p.bag, code) || findByCode(p.hand, code)).filter(Boolean);
+    card = extraCards[0] || null;
+  } else if (cat === 'reward') {
+    if (cmd.endsWith('?0')) {
+      kindIdx = 7; // take Trump card
+      card = state.trumpCard || null;
+    } else {
+      kindIdx = 8; // Suit-Guess gamble
+    }
+  } else if (cat === 'trim' || cat === 'discard') {
+    kindIdx = 9;
+    extraCards = (meta.cards || []).map(code => findByCode(p.hand, code)).filter(Boolean);
+    card = extraCards[0] || null;
+  } else if (cat === 'interrupt') {
+    if (cmd.includes('PASS') || cmd.includes('DECLINE')) {
+      kindIdx = 9;
+      interruptSub = -1;
+    } else if (cmd.includes(': X')) {
+      kindIdx = 5;
+      interruptSub = 0.25;
+      const m = cmd.match(/:\s*X(\d+)/);
+      const cid = m ? Number(m[1]) : null;
+      if (cid != null) card = (p.hand || []).find(c => c.type === 'major' && c.majorId === cid) || null;
+    } else if (cmd.includes(': z')) {
+      kindIdx = 4;
+      interruptSub = 0.5;
+    } else if (cmd.includes('FIG(')) {
+      kindIdx = 4;
+      interruptSub = 0.75;
+      card = findByCode(p.hand, meta.handCode);
+    } else {
+      kindIdx = 4;
+      interruptSub = 1.0;
+      card = findByCode(p.hand, meta.cardCode);
+    }
+  } else {
+    kindIdx = 9; // phase pass / choice
   }
 
-  // large 40
-  if (card?.type === 'major') {
-    v[0] = 1;
-    v[1] = (card.majorId || 0) / 21;
-  } else if (card) {
-    const si = SUITS.indexOf(card.suit);
-    if (si >= 0) v[2 + si] = 1;
-    v[6] = (card.rank || 0) / 14;
-    if ((card.rank || 0) <= 10) v[7] = (card.rank || 0) / 10;
-    if ((card.rank || 0) === 11) v[8] = 1;
-    if ((card.rank || 0) === 12) v[9] = 1;
-    if ((card.rank || 0) === 13) v[10] = 1;
-    if ((card.rank || 0) === 14) v[11] = 1;
+  // [0..9] Action Kind one-hot (10)
+  v[kindIdx] = 1;
+
+  // [10..19] Card identity (Minor/Major, 4 Suits, Rank, 10, Ace, Page, Knight/Queen/King)
+  const trumpSuit = state.trumpCard ? getCardSuit(state.trumpCard) : null;
+  const plays = state.trickPlays || [];
+  const leadSuit = plays.length > 0 ? (plays[0].effSuit || getCardSuit(plays[0].card)) : null;
+
+  if (card) {
+    if (card.type === 'major') {
+      v[11] = 1;
+      v[15] = (card.majorId || 0) / 21;
+    } else {
+      v[10] = 1;
+      const si = suitIdx(card.suit);
+      if (si >= 0) v[12 + si] = 1;
+      v[15] = Math.min(1, (card.rank || 0) / 10);
+      if (card.rank === 10) v[16] = 1;
+      if (card.rank === 1) v[17] = 1;
+      if (card.rank === 11) v[18] = 1; // Page
+      if (card.rank >= 12) v[19] = (card.rank - 11) / 3; // Knight=0.33, Queen=0.67, King=1.0
+    }
   }
-  const ph = phaseOneHot(phase, 5);
-  for (let i = 0; i < 5; i++) v[12 + i] = ph[i];
-  const kinds = ['play', 'tuck', 'discard', 'draft', 'ability', 'chaos', 'ascend', 'gamble', 'pass', 'interrupt'];
-  const ki = kinds.indexOf(kind);
-  if (ki >= 0) v[17 + ki] = 1;
-  const tr = context.targetRel;
-  if (tr != null && tr >= 0) v[27 + Math.min(2, tr)] = 1;
-  v[30] = context.threat || 0;
-  v[31] = context.risk || 0;
-  v[32] = context.ascendReady || 0;
-  v[33] = context.canWinTrick || 0;
-  v[34] = context.disrupt || 0;
-  v[35] = context.keyCard || 0;
-  v[36] = context.drawValue || 0;
-  v[37] = context.defendValue || 0;
-  v[38] = context.nextStep || 0;
-  v[39] = context.tempo || 0;
+
+  // [20..29] Core Tactical Relational Features
+  const bag = p.bag || [];
+  const mods = p.mods || {};
+  const opps = (state.players || []).filter(o => o.id !== seat && !o.skippedThisRound);
+  const readySubset = findValidAscensionSubset(bag, p.seq, mods);
+  const alreadyCanAscend = !!readySubset;
+  const curGap = bagMinGap(bag, p.seq, mods);
+  const isLeading = plays.length === 0;
+  const maxP = mods.maxBag || 3;
+  const nextSeq = Math.max(1, (p.seq || 1) - 1);
+  const next2Seq = Math.max(1, (p.seq || 1) - 2);
+  const handBagPlan = !alreadyCanAscend ? findHandBagPlanUids(bag, p.hand, p.seq, mods) : null;
+
+  if (card && card.type === 'minor') {
+    if (trumpSuit && card.suit === trumpSuit) v[20] = 1;
+    if (leadSuit && card.suit === leadSuit) v[21] = 1;
+    if (kindIdx === 3) {
+      v[22] = (!isLeading && cardBeatsCurrentTrick(state, seat, card)) ? 1 : 0;
+    }
+    if (isNumberCard(card) && card.rank === p.seq) v[23] = 1;
+
+    // Bag completion / gap reduction (for tuck, draft, or reward take)
+    if (kindIdx === 0 || kindIdx === 2 || kindIdx === 7) {
+      const simBag = [...bag, card];
+      const willAsc = !!findValidAscensionSubset(simBag, p.seq, mods);
+      if (!alreadyCanAscend && willAsc) v[24] = 1;
+      const newGap = bagMinGap(simBag, p.seq, mods);
+      if (!alreadyCanAscend && newGap < curGap) v[25] = (curGap - newGap) / 9;
+      if (kindIdx === 0 && alreadyCanAscend) v[26] = 1;
+    } else if (kindIdx === 1) {
+      const simBag = bag.filter(c => c.uid !== card.uid);
+      if (alreadyCanAscend && !findValidAscensionSubset(simBag, p.seq, mods)) v[26] = 1;
+    } else if (kindIdx === 3 || kindIdx === 9) {
+      if (!alreadyCanAscend && isNumberCard(card)) {
+        const simBag = [...bag, card];
+        if (findValidAscensionSubset(simBag, p.seq, mods)) v[26] = 1;
+      }
+    }
+
+    // [42] Multi-step BAG nextSeq / seq-2 preload fit!
+    if (alreadyCanAscend && (kindIdx === 0 || kindIdx === 2 || kindIdx === 7) && p.seq > 1) {
+      const usedUids = new Set(readySubset.map(c => c.uid));
+      const extraBag = bag.filter(c => !usedUids.has(c.uid));
+      const nextReady = !!findValidAscensionSubset(extraBag, nextSeq, mods);
+      if (!nextReady && (card.rank === nextSeq || card.rank === 10 || (card.rank < nextSeq && findValidAscensionSubset([...extraBag, card], nextSeq, mods)))) {
+        v[42] = 1.0; // directly completes nextSeq preload!
+      } else if (nextReady && p.seq > 2 && (card.rank === next2Seq || card.rank === 10)) {
+        v[42] = 0.75; // preloads seq-2 into 3rd Bag slot!
+      } else if (!nextReady && card.rank < nextSeq && bag.length < maxP) {
+        v[42] = 0.4; // partial preload toward nextSeq
+      }
+    }
+
+    // [43] Dead Bag card eviction (evicting rank > seq, Page 11, or Major when Bag isn't ready!)
+    if (kindIdx === 1 && !alreadyCanAscend) {
+      const dead = card.rank === 11 || (card.rank > p.seq && card.rank !== 10 && (!mods.savantSubtract || card.rank > 9));
+      v[43] = dead ? 1.0 : 0;
+    }
+
+    // [44] Part of Hand+Bag Ascension Plan (tucking completes multi-card plan, OR playing/discarding breaks it!)
+    if (handBagPlan && handBagPlan.has(card.uid)) {
+      v[44] = kindIdx === 0 ? 1.0 : (kindIdx === 3 || kindIdx === 9 ? -1.0 : 0.5);
+    }
+
+    // [45] Sole late-game Hoard Key (rank 1/2/3 at seq <= 5 with only 1 copy in Hand)
+    if (p.seq <= 5 && card.rank >= 1 && card.rank <= 3) {
+      const cnt = (p.hand || []).filter(h => h.type === 'minor' && h.rank === card.rank).length;
+      if (cnt === 1) v[45] = (4 - card.rank) / 3; // Ace=1.0, Two=0.67, Three=0.33
+    }
+  } else if (kindIdx === 1 && card?.type === 'major' && !alreadyCanAscend) {
+    v[43] = 1.0; // evicting a dead Major from Bag
+  }
+
+  // Ascension / Ability / Chaos / Multi-Card Trim signals
+  if (kindIdx === 6) {
+    const uCost = getUndigestedCost(p);
+    v[24] = (p.actingDone || uCost === 0 || p.seq === 1) ? 1 : 0;
+    v[25] = Math.max(0, 1 - ((extraCards?.length || 1) - 1) * 0.35);
+    v[26] = (!p.actingDone && uCost > 0 && p.seq > 1) ? (uCost / 3) : 0;
+    // Also mark if this ascension subset preserves a nextSeq preload in remaining Bag!
+    if (p.seq > 1 && extraCards?.length) {
+      const usedSet = new Set(extraCards.map(c => c.uid));
+      const rem = bag.filter(c => !usedSet.has(c.uid));
+      if (rem.length > 0 && findValidAscensionSubset(rem, nextSeq, mods)) v[42] = 1.0;
+    }
+  } else if (kindIdx === 4 && (cat === 'ability' || interruptSub === 0.5)) {
+    v[24] = !p.actingDone ? 1 : 0;
+    v[26] = p.actingDone ? 1 : 0;
+    // [46..50] Rule-derived 198-Ability Effect Archetypes!
+    const arch = getAbilityArchetype(p.pathwayId, p.seq);
+    v[46] = arch.drawsCards;
+    v[47] = arch.attacksOpp;
+    v[48] = arch.modifiesOwnBag;
+    v[49] = arch.boostsTrick;
+    v[50] = arch.costsHandCard;
+  } else if (kindIdx === 5 && card?.type === 'major') {
+    const cid = card.majorId ?? 0;
+    const selfHarm =
+      (cid === 13 && bag.length >= 2) ||
+      (cid === 12 && (p.hand?.length || 0) <= 3) ||
+      (cid === 18 && alreadyCanAscend);
+    v[26] = selfHarm ? 1 : 0;
+    v[24] = !selfHarm ? 1 : 0;
+  }
+
+  // Target threat [27..29] (and clean phase-pass context)
+  if (targetId != null && state.players?.[targetId]) {
+    const tgt = state.players[targetId];
+    const minOppSeq = opps.length ? Math.min(...opps.map(o => o.seq)) : 9;
+    v[27] = tgt.seq <= minOppSeq ? 1 : 0;
+    v[28] = Math.min(1, (tgt.bag?.length || 0) / 3);
+    v[29] = Math.min(1, (tgt.hand?.length || 0) / 8);
+  } else if (kindIdx === 9 && cat === 'phase') {
+    v[27] = (state.phase === 'ASCEND' && alreadyCanAscend) ? 1 : 0;
+    v[28] = (state.phase === 'BAG' && !alreadyCanAscend && bag.length < maxP) ? 1 : 0;
+    v[29] = (state.phase === 'BAG' && alreadyCanAscend) ? 1 : 0;
+  }
+
+  // [30..37] Honest card-play, suit-action, trim & bag-efficiency relations
+  if (card && card.type === 'minor') {
+    if (kindIdx === 3 || kindIdx === 2) {
+      if (card.suit === 'swords') {
+        const tgt = targetId != null ? state.players?.[targetId] : opps.find(o => (o.bag?.length || 0) > 0);
+        v[32] = (tgt && (tgt.bag?.length || 0) > 0 && !tgt.mods?.bagImmune) ? 1 : 0;
+      } else if (card.suit === 'wands') {
+        const tgt = targetId != null ? state.players?.[targetId] : opps.find(o => (o.hand?.length || 0) > 0);
+        v[32] = (tgt && (tgt.hand?.length || 0) > 0 && !tgt.mods?.handImmune) ? 1 : 0;
+      } else if (card.suit === 'pentacles') {
+        v[32] = (p.hand?.length || 0) <= 5 ? 1 : 0.55;
+      } else if (card.suit === 'cups') {
+        const topG = state.grave?.[0];
+        if (topG) {
+          const goodG = topG.type === 'major' || topG.rank === 10 || topG.rank >= 8 || topG.rank === p.seq || (trumpSuit && topG.suit === trumpSuit);
+          v[32] = goodG ? 1 : 0.45;
+        }
+      }
+    }
+
+    const usableForBag =
+      (isNumberCard(card) && card.rank <= p.seq) ||
+      card.rank === 11 ||
+      (card.rank === 10 && !!mods.astronomerWild) ||
+      (isFaceCard(card) && !!mods.alchemistFaceWild);
+    v[33] = usableForBag ? 1 : 0;
+    const isZeroValFaceInTrick =
+      isFaceCard(card) &&
+      !(mods.ironBloodedKnight && (card.rank === 12 || card.rank === 14)) &&
+      !(mods.knowledgeMoorKing && card.rank === 14);
+    if ((kindIdx === 0 && (card.rank === 12 || card.rank === 13) && !mods.alchemistFaceWild) ||
+        (kindIdx === 3 && isZeroValFaceInTrick)) {
+      v[34] = 1;
+    }
+
+    if (kindIdx === 2 && isNumberCard(card)) {
+      if (opps.some(o => o.seq === card.rank)) v[35] = 1;
+    }
+    if (isNumberCard(card) && p.seq > 1 && card.rank === nextSeq) {
+      v[36] = 1;
+    }
+
+    if (kindIdx === 3 && allOpts?.length) {
+      const cardCost = (c) => {
+        if (!c) return 99;
+        if (c.type === 'major') return 22;
+        if (c.rank === 10) return 20;
+        if (c.rank === 12 || c.rank === 13) return 15;
+        if (c.rank === 14) return 16;
+        if (c.rank === 11) return 12;
+        const tPen = (trumpSuit && c.suit === trumpSuit) ? 5 : 0;
+        const seqPen = (!alreadyCanAscend && c.rank === p.seq) ? 8 : 0;
+        return c.rank + tPen + seqPen;
+      };
+      const myCost = cardCost(card);
+      if (isLeading) {
+        v[30] = isZeroValFaceInTrick ? 0 : (card.rank === 10 ? 1.0 : Math.min(1, card.rank / 9));
+        v[31] = 0;
+      } else if (v[22] > 0.5) {
+        let cheaperWin = false;
+        for (const o of allOpts) {
+          if (o.category !== 'play' || o.cmd === cmd) continue;
+          const oc = findByCode(p.hand, o.meta?.cardCode);
+          if (oc && oc.type === 'minor' && cardCost(oc) < myCost && cardBeatsCurrentTrick(state, seat, oc)) {
+            cheaperWin = true;
+            break;
+          }
+        }
+        v[30] = cheaperWin ? 0.25 : 1.0;
+      } else {
+        let cheaperDump = false;
+        for (const o of allOpts) {
+          if (o.category !== 'play' || o.cmd === cmd) continue;
+          const oc = findByCode(p.hand, o.meta?.cardCode);
+          if (oc && cardCost(oc) < myCost) {
+            cheaperDump = true;
+            break;
+          }
+        }
+        v[31] = cheaperDump ? 0.1 : 1.0;
+      }
+    } else if (kindIdx === 9 && (cat === 'trim' || cat === 'discard') && extraCards?.length) {
+      let rankSum = 0, anyPremium = 0, anySeq = 0, anyTrump = 0;
+      for (const ec of extraCards) {
+        if (ec.type === 'major') { rankSum += 10; anyPremium = 1; }
+        else {
+          rankSum += Math.min(10, ec.rank || 0);
+          if (ec.rank === 10 || ec.rank === 12 || ec.rank === 13 || ec.rank === 14) anyPremium = 1;
+          if (!alreadyCanAscend && ec.rank === p.seq) anySeq = 1;
+          if (trumpSuit && ec.suit === trumpSuit) anyTrump = 1;
+        }
+      }
+      const avgR = rankSum / (extraCards.length * 10);
+      v[30] = avgR;
+      v[31] = (!anyPremium && !anySeq && !anyTrump) ? (1 - avgR) : 0;
+      v[34] = anyPremium;
+      v[26] = anySeq;
+    }
+
+    if (kindIdx === 3 && (p.abilityUsed || mods.usedAbil) && !p.actingDone && (v[22] > 0.5 || (isLeading && v[30] >= 0.7))) {
+      v[37] = 1;
+    }
+  } else if (kindIdx === 5 && card?.type === 'major') {
+    // [37..41] Exact 5-bit binary encoding of Major Arcana ID (0..21)
+    const cid = card.majorId ?? 0;
+    v[37] = (cid & 1) ? 1 : 0;
+    v[38] = (cid & 2) ? 1 : 0;
+    v[39] = (cid & 4) ? 1 : 0;
+    v[40] = (cid & 8) ? 1 : 0;
+    v[41] = (cid & 16) ? 1 : 0;
+  }
+
+  // [51] Fixed INTERRUPT subtype signal (-1=PASS, 1=Block, 0.75=FIG, 0.5=:z, 0.25=:X)
+  if (cat === 'interrupt') {
+    v[32] = interruptSub > 0 ? 1 : 0;
+    v[51] = interruptSub;
+  }
+
+  // [38..41] For non-Chaos actions, carry clean tactical state bits
+  if (kindIdx !== 5) {
+    v[38] = isLeading ? 1 : 0;
+    v[39] = (kindIdx === 8 && mods.luckyTwoSuits) ? 1 : 0;
+    v[40] = alreadyCanAscend ? 1 : 0;
+    v[41] = (p.hand?.length || 0) <= 3 ? 1 : 0;
+  }
+
+  // Extra Medium & Large features [52..55]
+  if (dim >= 54 && card && isNumberCard(card)) {
+    v[52] = bag.some(bc => bc.type === 'minor' && bc.rank === card.rank) ? 1 : 0;
+    v[53] = (p.hand?.length || 0) <= 2 ? 1 : 0;
+  }
+  if (dim >= 56) {
+    v[54] = (state.phase === 'BAG' && kindIdx === 5) ? 1 : 0;
+    v[55] = (state.phase === 'TRICK' && kindIdx === 4) ? 1 : 0;
+  }
+
   return v;
 }
 
-/**
- * Small memory buckets — exhaustible table (~2.6k theoretical).
- */
-export function hashStateSmall(state, seat) {
-  const p = state?.players?.[seat];
-  if (!p) return 's:empty';
-  const handBucket = (p.hand?.length || 0) >= 4 ? 'h4+' : 'h<4';
-  const bagBucket = (p.bag?.length || 0) > 0 ? 'b1' : 'b0';
-  const acting = p.actingDone ? 'ad1' : 'ad0';
-  return `s|${phaseBucket(state.phase)}|${seqRelBucket(state, seat)}|${handBucket}|${trumpTypeBucket(state)}|${bagBucket}|${acting}|${roundBucket(state.round)}`;
-}
-
-/**
- * Medium memory — discrete board only (no exact hand IDs).
- * phase×seqRel×hand×bag×actingPair×trump×round×asc×maj×oppHand
- * ≈ 7×3×2×2×4×6×3×2×2×2 ≈ 48k theoretical (reachable much less).
- */
-export function hashStateMedium(state, seat) {
-  const p = state?.players?.[seat];
-  if (!p) return 'm:empty';
-  const opp = (state.players || []).find(o => o.id !== seat);
-  return [
-    'm',
-    phaseBucket(state.phase),
-    seqRelBucket(state, seat),
-    (p.hand?.length || 0) >= 4 ? 'h4+' : 'h<4',
-    (p.bag?.length || 0) > 0 ? 'b1' : 'b0',
-    actingPairBucket(state, seat),
-    trumpTypeBucket(state),
-    roundBucket(state.round),
-    findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 'asc1' : 'asc0',
-    (p.hand || []).some(c => c.type === 'major') ? 'maj1' : 'maj0',
-    (opp?.hand?.length || 0) >= 4 ? 'oh4+' : 'oh<4',
-    (opp?.bag?.length || 0) > 0 ? 'ob1' : 'ob0'
-  ].join('|');
-}
-
-/**
- * Large memory — same coarse meta as Medium + a few public-zone bits.
- * Does NOT key on full 78×8 (that would explode); the NN still sees 78 locations.
- * Extra: center empty/has, grave empty/has, ability used pair.
- * Theoretical still ~O(10^5), reachable far less.
- */
-export function hashStateLarge(state, seat) {
-  const p = state?.players?.[seat];
-  if (!p) return 'L:empty';
-  const base = hashStateMedium(state, seat).replace(/^m/, 'L');
-  const abil = `${p.abilityUsed ? 1 : 0}${((state.players || []).find(o => o.id !== seat)?.abilityUsed) ? 1 : 0}`;
-  const center = (state.centerDraft?.length || 0) > 0 ? 'c1' : 'c0';
-  const grave = (state.grave?.length || 0) > 0 ? 'g1' : 'g0';
-  const pending = (state.pending || state.pendingInteraction) ? 'x1' : 'x0';
-  return `${base}|u${abil}|${center}|${grave}|${pending}`;
-}
-
-/** Stable fogged state hash for memory keys. */
-export function hashState(tier, state, seat) {
-  if (tier === 'large') return hashStateLarge(state, seat);
-  if (tier === 'medium') return hashStateMedium(state, seat);
-  return hashStateSmall(state, seat);
-}
-
-export function actionKey(kind, card, targetId = null) {
-  const cid = card ? cardUidId(card) : -1;
-  return `${kind}:${cid}:t${targetId == null ? -1 : targetId}`;
-}
-
-/**
- * Coarse action id for state-memory (must match coarse state buckets).
- * Exact card UIDs do NOT work with lead/trail-style hashes — the same bucket
- * rarely holds the same physical card twice.
- */
-export function memoryActionKey(kind, card, targetId = null, state = null) {
-  const tgt = targetId == null || targetId < 0 ? 't0' : 't1';
-  const k = kind || 'play';
-  if (!card) return `${k}:${tgt}`;
-  if (card.type === 'major') return `${k}:maj:${tgt}`;
-  const suit = card.suit || 'x';
-  const band =
-    (card.rank || 0) <= 3 ? 'lo'
-      : (card.rank || 0) <= 7 ? 'mid'
-        : (card.rank || 0) <= 10 ? 'hi'
-          : (card.rank || 0) === 11 ? 'P'
-            : (card.rank || 0) === 12 ? 'N'
-              : (card.rank || 0) === 13 ? 'Q'
-                : 'K';
-  let trump = '';
-  if (state?.trumpCard) {
-    if (state.trumpCard.type === 'major' && card.type === 'major') trump = ':tr';
-    else if (getCardSuit(card) === getCardSuit(state.trumpCard)) trump = ':tr';
+/** Legacy compatibility wrapper used by older call sites if any. */
+export function encodeAction(tier, context = {}) {
+  const dim = TIER_DIMS[tier]?.actSize || 52;
+  const v = new Float32Array(dim);
+  const kind = context.kind || 'play';
+  const kMap = { tuck: 0, bag: 0, discard: 9, draft: 2, play: 3, ability: 4, chaos: 5, ascend: 6, pass: 7, gamble: 8 };
+  v[kMap[kind] ?? 3] = 1;
+  const card = context.card;
+  if (card) {
+    if (card.type === 'major') { v[11] = 1; v[15] = (card.majorId || 0) / 21; }
+    else {
+      v[10] = 1;
+      const si = suitIdx(card.suit);
+      if (si >= 0) v[12 + si] = 1;
+      v[15] = Math.min(1, (card.rank || 0) / 10);
+      if (card.rank === 10) v[16] = 1;
+      if (card.rank === 1) v[17] = 1;
+      if (card.rank === 11) v[18] = 1;
+      if (card.rank >= 12) v[19] = (card.rank - 11) / 3;
+    }
   }
-  return `${k}:${suit}:${band}${trump}:${tgt}`;
+  return v;
+}
+
+// Legacy exports kept as no-op/compat stubs so nothing breaks if imported
+export function hashState() { return ''; }
+export function hashStateSmall() { return ''; }
+export function hashStateMedium() { return ''; }
+export function hashStateLarge() { return ''; }
+export function actionKey(kind, card, targetId = null) {
+  return `${kind}:${card ? cardUidId(card) : -1}:t${targetId == null ? -1 : targetId}`;
+}
+export function memoryActionKey(kind, card, targetId = null) {
+  return actionKey(kind, card, targetId);
 }

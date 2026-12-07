@@ -1,71 +1,140 @@
 /**
- * Browser-trainable RL nets: Small (16→8), Medium (40→20), Large (100→40).
+ * BrowserRLNet v2 — True Actor-Critic Pairwise Action Scorer (Masked PPO + GAE + Adam + Frozen Champion).
  *
- * Training idea:
- *  - Visit a fogged state → explore ALL legal actions across visits (memory).
- *  - Against a fixed opponent (usually heuristic D6), keep the action with best return.
- *  - Frozen champion ("self image") is used at play/eval; promoted when memory finds a better move
- *    or when validation win-rate improves.
- *  - Dense rewards: +ascendReward on own ascend, −ascendReward on opponent ascend.
+ * Architecture (zero heuristic inference crutch!):
+ *   - State Encoder  : obs (inSize) -> h1 (tanh) -> h2 (tanh)
+ *   - Action Scorer  : [h2 || actFeat (actSize)] -> actHid (tanh) -> signed scalar logit
+ *   - Value Critic   : h2 -> linear V(s)
+ *
+ * Learning:
+ *   - Per-step dense rewards (Ascension, Digestion, Trick Wins, Mental Breaks) + terminal win/speed reward.
+ *   - GAE (gamma=0.99, lambda=0.95) advantage estimation across full Netlist episodes.
+ *   - Rollout mini-batch Adam optimizer with global gradient clipping + weight decay.
+ *   - Masked PPO clipped surrogate + entropy bonus + optional annealed Contrastive Cross-Entropy
+ *     DAgger/BC warmup when training with a heuristic teacher (pure RL PPO when self-playing or post-warmup).
+ *
+ * Champion Retention:
+ *   - `this.weights` holds live training weights.
+ *   - `this.championWeights` holds the frozen peak validated weights.
+ *   - Play / Eval / Simulator / 22x22 RR automatically use `championWeights` (when promoted)
+ *     unless `{ evalLive: true }` is explicitly passed during candidate validation!
  */
 import {
   TIER_DIMS,
   extractObs,
-  encodeAction,
-  hashState,
-  actionKey,
-  memoryActionKey,
-  cardUidId
+  encodeNetlistAction,
+  encodeAction
 } from './featuresRL.js';
-import { findValidAscensionSubset } from '../../utils/rules.js';
-import { cardCode } from '../../utils/cards.js';
-import {
-  scoreDraftCard,
-  scoreTrickCard,
-  scoreTuckCard,
-  pickBestByScore
-} from './heuristicScore.js';
 
-function randMat(rows, cols, scale) {
-  return Array.from({ length: rows }, () =>
-    Array.from({ length: cols }, () => (Math.random() * 2 - 1) * scale)
-  );
-}
-
-function cloneMat(m) {
-  return m.map(r => r.slice());
-}
-
-/** No hard RAM ceiling — memory grows with training. */
 export const MEMORY_RAM_CAP = Infinity;
-/** Prefer keeping all states on serialize; localStorage may still split/compact on quota. */
 export const MEMORY_PERSIST_CAP = Infinity;
 
 export function isBrowserRLNet(net) {
-  return !!(net && net.kind === 'browser_rl_v1');
+  return !!(net && (net.kind === 'browser_rl_v3' || net.kind === 'browser_rl_v2' || net.kind === 'browser_rl_v1'));
 }
 
 export function makeBrowserRLNet(tier = 'small', saved = null) {
   return new BrowserRLNet(tier, saved);
 }
 
-function compactEntry(mem) {
-  if (!mem) return null;
-  const explored = mem.explored || {};
-  const top = Object.entries(explored)
-    .sort((a, b) => (b[1]?.n || 0) - (a[1]?.n || 0) || (b[1]?.return || 0) - (a[1]?.return || 0))
-    .slice(0, 12);
-  return {
-    bestKey: mem.bestKey || null,
-    bestReturn: Number.isFinite(mem.bestReturn) ? mem.bestReturn : -Infinity,
-    explored: Object.fromEntries(top)
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function seededRand(seed) {
+  let s = (seed >>> 0) || 123456789;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 4294967296;
   };
 }
 
-function entryVisits(mem) {
-  if (!mem?.explored) return 0;
+function xavierInit(len, fanIn, fanOut, rng, scaleMul = 1.0) {
+  const arr = new Float32Array(len);
+  const limit = Math.sqrt(6 / Math.max(1, fanIn + fanOut)) * scaleMul;
+  for (let i = 0; i < len; i++) {
+    arr[i] = (rng() * 2 - 1) * limit;
+  }
+  return arr;
+}
+
+function createWeights(dims, seed = 1337) {
+  const rng = seededRand(seed);
+  const { inSize, hidSize, h2Size, actSize, actHidSize } = dims;
+  return {
+    w1: xavierInit(hidSize * inSize, inSize, hidSize, rng),
+    b1: new Float32Array(hidSize),
+    w2: xavierInit(h2Size * hidSize, hidSize, h2Size, rng),
+    b2: new Float32Array(h2Size),
+    wa1s: xavierInit(actHidSize * h2Size, h2Size + actSize, actHidSize, rng),
+    wa1a: xavierInit(actHidSize * actSize, h2Size + actSize, actHidSize, rng),
+    ba1: new Float32Array(actHidSize),
+    wa2: xavierInit(actHidSize, actHidSize, 1, rng, 0.25),
+    ba2: new Float32Array(1),
+    wv: xavierInit(h2Size, h2Size, 1, rng, 0.25),
+    bv: new Float32Array(1)
+  };
+}
+
+const WEIGHT_KEYS = ['w1', 'b1', 'w2', 'b2', 'wa1s', 'wa1a', 'ba1', 'wa2', 'ba2', 'wv', 'bv'];
+
+function cloneWeights(w) {
+  if (!w) return null;
+  const out = {};
+  for (const k of WEIGHT_KEYS) out[k] = new Float32Array(w[k]);
+  return out;
+}
+
+function createZeroLike(w) {
+  const out = {};
+  for (const k of WEIGHT_KEYS) out[k] = new Float32Array(w[k].length);
+  return out;
+}
+
+function zeroInPlace(g) {
+  for (const k of WEIGHT_KEYS) g[k].fill(0);
+}
+
+function packWeights(w) {
+  if (!w) return null;
+  const out = {};
+  for (const k of WEIGHT_KEYS) {
+    // Round to 5 decimals for crisp, compact JSON (~25-140KB!)
+    const src = w[k];
+    const arr = new Array(src.length);
+    for (let i = 0; i < src.length; i++) arr[i] = Math.round(src[i] * 100000) / 100000;
+    out[k] = arr;
+  }
+  return out;
+}
+
+function unpackWeights(obj, dims) {
+  if (!obj) return null;
+  const expected = {
+    w1: dims.hidSize * dims.inSize,
+    b1: dims.hidSize,
+    w2: dims.h2Size * dims.hidSize,
+    b2: dims.h2Size,
+    wa1s: dims.actHidSize * dims.h2Size,
+    wa1a: dims.actHidSize * dims.actSize,
+    ba1: dims.actHidSize,
+    wa2: dims.actHidSize,
+    ba2: 1,
+    wv: dims.h2Size,
+    bv: 1
+  };
+  const out = {};
+  for (const k of WEIGHT_KEYS) {
+    const arr = obj[k];
+    if (!arr || arr.length !== expected[k]) return null;
+    out[k] = Float32Array.from(arr);
+  }
+  return out;
+}
+
+function countParams(w) {
   let n = 0;
-  for (const v of Object.values(mem.explored)) n += v?.n || 0;
+  for (const k of WEIGHT_KEYS) n += w[k].length;
   return n;
 }
 
@@ -73,166 +142,183 @@ export class BrowserRLNet {
   constructor(tier = 'small', saved = null) {
     const t = tier === 'large' || tier === 'medium' ? tier : 'small';
     const dims = TIER_DIMS[t];
-    this.kind = 'browser_rl_v1';
+    this.kind = 'browser_rl_v3';
+    this.format = 'browser_rl_v3';
     this.tier = t;
+    this.dims = { ...dims };
     this.inSize = dims.inSize;
     this.hidSize = dims.hidSize;
-    this.outSize = dims.outSize;
-    this.obsDim = this.inSize;
-    this.actDim = this.outSize;
-    this.lr = t === 'large' ? 0.12 : t === 'medium' ? 0.2 : 0.35;
-    this.epsilon = 0.12;
-    this.ascendReward = 0.08;
-    this.gamesTrained = saved?.gamesTrained || 0;
-    this.updatesCount = saved?.updatesCount || 0;
-    this.championWinRate = saved?.championWinRate || 0;
-    this.bestValRate = saved?.bestValRate || 0;
-    this.lifetimeWins = saved?.lifetimeWins || 0;
-    this.lifetimeLosses = saved?.lifetimeLosses || 0;
-    this.lifetimeDraws = saved?.lifetimeDraws || 0;
-    this.lifetimeRoundSum = saved?.lifetimeRoundSum || 0;
-    this.memorySize = 0;
-    this.rewardBaseline = saved?.rewardBaseline || 0;
-    this.lastWeightDelta = 0;
+    this.h2Size = dims.h2Size;
+    this.actSize = dims.actSize;
+    this.actHidSize = dims.actHidSize;
+    this.obsDim = dims.inSize;
+    this.actDim = dims.actSize;
+    this.outSize = dims.actSize;
 
-    const ok =
-      saved &&
-      saved.kind === 'browser_rl_v1' &&
-      saved.tier === t &&
-      Array.isArray(saved.w1) &&
-      saved.w1.length === this.hidSize &&
-      Array.isArray(saved.w2) &&
-      saved.w2.length === this.outSize;
+    // Hyperparameters tuned for monotonic loss decay & smooth scaling across Small / Medium / Large
+    this.baseLr = t === 'large' ? 0.0022 : t === 'medium' ? 0.0026 : 0.0032;
+    this.lr = saved?.lr || this.baseLr;
+    this.gamma = 0.99;
+    this.gaeLambda = 0.95;
+    this.clipEps = 0.2;
+    this.entCoef = 0.008;
+    this.klCoef = 0.12;
+    this.vfCoef = 0.5;
+    this.weightDecay = 1e-4;
+    this.rolloutBatchEpisodes = 4;
+    this.ppoEpochs = 2;
+    this.miniBatchSize = 64;
+    this.epsilon = 0.04;
+    this.ascendReward = 0.20;
 
-    if (ok) {
-      this.w1 = cloneMat(saved.w1);
-      this.b1 = saved.b1.slice();
-      this.w2 = cloneMat(saved.w2);
-      this.b2 = saved.b2.slice();
+    // Stats & checkpoint state
+    const validV3 = saved && saved.kind === 'browser_rl_v3' && saved.tier === t;
+    const loadedW = validV3 ? unpackWeights(saved.weights, dims) : null;
+    const loadedChamp = validV3 ? unpackWeights(saved.championWeights, dims) : null;
+
+    if (loadedW) {
+      this.weights = loadedW;
+      this.championWeights = loadedChamp || cloneWeights(loadedW);
+      this.gamesTrained = saved.gamesTrained || 0;
+      this.updatesCount = saved.updatesCount || 0;
+      this.gradSteps = saved.gradSteps || 0;
+      this.championWinRate = saved.championWinRate || 0;
+      this.bestValRate = saved.bestValRate || 0;
+      this.bestValAvgRounds = saved.bestValAvgRounds ?? null;
+      this.lifetimeWins = saved.lifetimeWins || 0;
+      this.lifetimeLosses = saved.lifetimeLosses || 0;
+      this.lifetimeDraws = saved.lifetimeDraws || 0;
+      this.lifetimeRoundSum = saved.lifetimeRoundSum || 0;
+      this.rewardBaseline = saved.rewardBaseline || 0;
+      this.hasPromotedChampion = !!saved.hasPromotedChampion;
+      this.lastLoss = saved.lastLoss ?? null;
+      this.lastCeLoss = saved.lastCeLoss ?? null;
+      this.lastValLoss = saved.lastValLoss ?? null;
+      this.lastTop1Acc = saved.lastTop1Acc ?? null;
+      this.lastEntropy = saved.lastEntropy ?? null;
     } else {
-      this.w1 = randMat(this.hidSize, this.inSize, 0.3);
-      this.b1 = new Array(this.hidSize).fill(0);
-      this.w2 = randMat(this.outSize, this.hidSize, 0.3);
-      this.b2 = new Array(this.outSize).fill(0);
-      if (t === 'small') this.b2 = [0, 0.2, 0.15, 0.25, 0.4, -0.2, 0.35, -0.3];
+      const initSeed = t === 'large' ? 30303 : t === 'medium' ? 20202 : 10101;
+      this.weights = createWeights(dims, initSeed);
+      this.championWeights = cloneWeights(this.weights);
+      this.gamesTrained = 0;
+      this.updatesCount = 0;
+      this.gradSteps = 0;
+      this.championWinRate = 0;
+      this.bestValRate = 0;
+      this.bestValAvgRounds = null;
+      this.lifetimeWins = 0;
+      this.lifetimeLosses = 0;
+      this.lifetimeDraws = 0;
+      this.lifetimeRoundSum = 0;
+      this.rewardBaseline = 0;
+      this.hasPromotedChampion = false;
+      this.lastLoss = null;
+      this.lastCeLoss = null;
+      this.lastValLoss = null;
+      this.lastTop1Acc = null;
+      this.lastEntropy = null;
     }
 
-    // State → { explored: {actionKey: {return, n}}, bestKey, bestReturn }
+    this.paramCount = countParams(this.weights);
+    this.memorySize = this.paramCount;
     this.memory = new Map();
-    this._loadMemoryArray(saved?.memory);
-    if (saved?.memoryExtra && Array.isArray(saved.memoryExtra)) this._loadMemoryArray(saved.memoryExtra);
+    this.lastWeightDelta = 0;
+    this.consecutiveRegressions = 0;
 
-    this.championSnapshot = this.serialize({ includeMemory: false });
-    if (saved?.championSnapshot) this.championSnapshot = saved.championSnapshot;
-    if (saved?.bestValSnapshot) this.bestValSnapshot = saved.bestValSnapshot;
+    // Adam optimizer moments + rollout buffer + 8K replay ring buffer (eliminates 22-pathway forgetting!)
+    this._adamM = createZeroLike(this.weights);
+    this._adamV = createZeroLike(this.weights);
+    this._adamT = 0;
+    this._gradAcc = createZeroLike(this.weights);
+    this._rolloutEpisodes = [];
+    this._replayBuf = [];
+    this._replayPos = 0;
+    this._replayCap = 8000;
+
+    // Compat snapshot mirrors
+    this.championSnapshot = null;
+    this.bestValSnapshot = null;
   }
 
-  _loadMemoryArray(arr) {
-    if (!arr || !Array.isArray(arr)) return;
-    for (const row of arr) {
-      if (!row) continue;
-      const k = Array.isArray(row) ? row[0] : row.key;
-      const v = Array.isArray(row) ? row[1] : row.value;
-      if (k == null || !v) continue;
-      const prev = this.memory.get(k);
-      if (!prev) {
-        this.memory.set(k, {
-          bestKey: v.bestKey || null,
-          bestReturn: Number.isFinite(v.bestReturn) ? v.bestReturn : -Infinity,
-          explored: { ...(v.explored || {}) }
-        });
-      } else {
-        // Merge when loading split weight/memory blobs
-        for (const [ak, av] of Object.entries(v.explored || {})) {
-          const old = prev.explored[ak];
-          if (!old || (av?.n || 0) >= (old.n || 0)) prev.explored[ak] = av;
-        }
-        if ((v.bestReturn || -Infinity) > (prev.bestReturn || -Infinity)) {
-          prev.bestReturn = v.bestReturn;
-          prev.bestKey = v.bestKey;
-        }
-      }
-    }
-    this.memorySize = this.memory.size;
+  _resetAdam() {
+    zeroInPlace(this._adamM);
+    zeroInPlace(this._adamV);
+    this._adamT = 0;
   }
 
-  /** Prefer high-visit / high-return states when an optional limit is set (quota fallback). */
-  _rankedMemoryEntries(limit = Infinity) {
-    const entries = Array.from(this.memory.entries());
-    if (Number.isFinite(limit) && limit < entries.length) {
-      entries.sort((a, b) => {
-        const va = entryVisits(a[1]);
-        const vb = entryVisits(b[1]);
-        if (vb !== va) return vb - va;
-        return (b[1]?.bestReturn || -Infinity) - (a[1]?.bestReturn || -Infinity);
-      });
-      return entries.slice(0, Math.max(0, limit)).map(([k, v]) => [k, compactEntry(v)]);
-    }
-    return entries.map(([k, v]) => [k, compactEntry(v)]);
-  }
-
-  serialize({ includeMemory = true, memoryLimit = Infinity } = {}) {
-    const snap = {
-      kind: 'browser_rl_v1',
-      format: 'browser_rl_v1',
+  serialize() {
+    return {
+      kind: 'browser_rl_v3',
+      format: 'browser_rl_v3',
       tier: this.tier,
       inSize: this.inSize,
       hidSize: this.hidSize,
-      outSize: this.outSize,
+      h2Size: this.h2Size,
+      actSize: this.actSize,
+      actHidSize: this.actHidSize,
       obsDim: this.inSize,
-      actDim: this.outSize,
-      w1: cloneMat(this.w1),
-      b1: this.b1.slice(),
-      w2: cloneMat(this.w2),
-      b2: this.b2.slice(),
+      actDim: this.actSize,
+      outSize: this.actSize,
+      paramCount: this.paramCount,
+      lr: this.lr,
       gamesTrained: this.gamesTrained,
       updatesCount: this.updatesCount,
+      gradSteps: this.gradSteps,
       championWinRate: this.championWinRate,
       bestValRate: this.bestValRate || 0,
+      bestValAvgRounds: this.bestValAvgRounds ?? null,
       lifetimeWins: this.lifetimeWins || 0,
       lifetimeLosses: this.lifetimeLosses || 0,
       lifetimeDraws: this.lifetimeDraws || 0,
       lifetimeRoundSum: this.lifetimeRoundSum || 0,
       rewardBaseline: this.rewardBaseline || 0,
-      ascendReward: this.ascendReward,
-      championSnapshot: this.championSnapshot
-        ? { ...this.championSnapshot, memory: undefined, memoryExtra: undefined }
-        : null,
-      bestValSnapshot: this.bestValSnapshot
-        ? { ...this.bestValSnapshot, memory: undefined, memoryExtra: undefined }
-        : null
+      hasPromotedChampion: this.hasPromotedChampion,
+      lastLoss: this.lastLoss,
+      lastCeLoss: this.lastCeLoss,
+      lastValLoss: this.lastValLoss,
+      lastTop1Acc: this.lastTop1Acc,
+      lastEntropy: this.lastEntropy,
+      weights: packWeights(this.weights),
+      championWeights: packWeights(this.championWeights)
     };
-    snap.memorySize = this.memory.size;
-    if (includeMemory) {
-      snap.memory = this._rankedMemoryEntries(memoryLimit);
-    }
-    return snap;
   }
 
-  /** Weights-only + tiny meta (for localStorage when quota is tight). */
+  get trainingStage() {
+    const mastered = (this.bestValRate || 0) >= 0.48;
+    return (!mastered && (this.gamesTrained || 0) <= 300) ? 'S1:SoftCE+Val' : 'S2:Paired-PPO';
+  }
+
   serializeWeightsOnly() {
-    return this.serialize({ includeMemory: false });
+    return this.serialize();
   }
 
-  loadSnapshot(snap, { restoreMemory = false } = {}) {
-    if (!snap || snap.tier !== this.tier || !snap.w2) return;
-    this.w1 = cloneMat(snap.w1);
-    this.b1 = snap.b1.slice();
-    this.w2 = cloneMat(snap.w2);
-    this.b2 = snap.b2.slice();
+  loadSnapshot(snap) {
+    if (!snap || snap.kind !== 'browser_rl_v3' || snap.tier !== this.tier) return false;
+    const w = unpackWeights(snap.weights, this.dims);
+    if (!w) return false;
+    this.weights = w;
+    const cw = unpackWeights(snap.championWeights, this.dims);
+    this.championWeights = cw || cloneWeights(w);
     if (snap.gamesTrained != null) this.gamesTrained = snap.gamesTrained;
     if (snap.updatesCount != null) this.updatesCount = snap.updatesCount;
+    if (snap.gradSteps != null) this.gradSteps = snap.gradSteps;
     if (snap.championWinRate != null) this.championWinRate = snap.championWinRate;
     if (snap.bestValRate != null) this.bestValRate = snap.bestValRate;
+    if (snap.bestValAvgRounds !== undefined) this.bestValAvgRounds = snap.bestValAvgRounds;
     if (snap.lifetimeWins != null) this.lifetimeWins = snap.lifetimeWins;
     if (snap.lifetimeLosses != null) this.lifetimeLosses = snap.lifetimeLosses;
     if (snap.lifetimeDraws != null) this.lifetimeDraws = snap.lifetimeDraws;
     if (snap.lifetimeRoundSum != null) this.lifetimeRoundSum = snap.lifetimeRoundSum;
     if (snap.rewardBaseline != null) this.rewardBaseline = snap.rewardBaseline;
-    if (restoreMemory && snap.memory) {
-      this.memory = new Map();
-      this._loadMemoryArray(snap.memory);
-    }
+    if (snap.hasPromotedChampion != null) this.hasPromotedChampion = !!snap.hasPromotedChampion;
+    if (snap.lastLoss !== undefined) this.lastLoss = snap.lastLoss;
+    if (snap.lastCeLoss !== undefined) this.lastCeLoss = snap.lastCeLoss;
+    if (snap.lastValLoss !== undefined) this.lastValLoss = snap.lastValLoss;
+    if (snap.lastTop1Acc !== undefined) this.lastTop1Acc = snap.lastTop1Acc;
+    if (snap.lastEntropy !== undefined) this.lastEntropy = snap.lastEntropy;
+    this._resetAdam();
+    this._rolloutEpisodes = [];
+    return true;
   }
 
   recordMatchOutcome({ win = false, loss = false, draw = false, rounds = null } = {}) {
@@ -243,7 +329,9 @@ export class BrowserRLNet {
       this.lifetimeRoundSum = (this.lifetimeRoundSum || 0) + Number(rounds);
     }
     const played = (this.lifetimeWins || 0) + (this.lifetimeLosses || 0) + (this.lifetimeDraws || 0);
-    if (played > 0) this.championWinRate = this.lifetimeWins / played;
+    if (played > 0 && !this.hasPromotedChampion) {
+      this.championWinRate = this.lifetimeWins / played;
+    }
   }
 
   lifetimeAvgRounds() {
@@ -252,652 +340,727 @@ export class BrowserRLNet {
     return this.lifetimeRoundSum / played;
   }
 
-  /**
-   * Frozen self-image for eval/play.
-   * @param {{ shareMemory?: boolean }} opts  shareMemory=true → use learner's best-move table (read-only)
-   */
-  cloneChampion({ shareMemory = true } = {}) {
-    const net = new BrowserRLNet(this.tier, this.championSnapshot || this.serialize({ includeMemory: false }));
-    if (shareMemory) {
-      net.memory = this.memory; // same Map — greedy val/play uses locked best moves
-      net.memorySize = this.memory.size;
-    }
-    return net;
+  /** Frozen self-image using peak validated champion weights. */
+  cloneChampion() {
+    const snap = this.serialize();
+    snap.weights = snap.championWeights || snap.weights;
+    return new BrowserRLNet(this.tier, snap);
   }
 
-  /** Only call after validation proves improvement — never during explore updates. */
+  /** Promote live weights to the frozen champion (called when validation proves improvement). */
   promoteChampion(alpha = 1) {
-    const a = Math.max(0.05, Math.min(1, alpha));
-    if (a >= 0.999) {
-      this.championSnapshot = this.serialize({ includeMemory: false });
+    const a = clamp(alpha, 0.05, 1);
+    if (a >= 0.999 || !this.championWeights) {
+      this.championWeights = cloneWeights(this.weights);
     } else {
-      const champ = new BrowserRLNet(this.tier, this.championSnapshot);
-      champ.softUpdateFrom(this, a);
-      this.championSnapshot = champ.serialize({ includeMemory: false });
+      const keep = 1 - a;
+      for (const k of WEIGHT_KEYS) {
+        const dst = this.championWeights[k];
+        const src = this.weights[k];
+        for (let i = 0; i < dst.length; i++) dst[i] = keep * dst[i] + a * src[i];
+      }
     }
+    this.hasPromotedChampion = true;
+    this.consecutiveRegressions = 0;
     this.updatesCount++;
   }
 
-  /** Restore weights from last validated snapshot (keeps memory). */
-  rollbackToBestVal() {
-    if (!this.bestValSnapshot) return false;
-    this.loadSnapshot(this.bestValSnapshot, { restoreMemory: false });
-    this.championSnapshot = this.serialize({ includeMemory: false });
+  /** Restore live training weights from the frozen peak champion and gently cool LR. */
+  rollbackToBestVal({ decayLr = true } = {}) {
+    if (!this.championWeights) return false;
+    this.weights = cloneWeights(this.championWeights);
+    this._resetAdam();
+    this._rolloutEpisodes = [];
+    this.consecutiveRegressions = 0;
+    if (decayLr) {
+      this.lr = Math.max(0.0003, this.lr * 0.82);
+    }
     return true;
   }
 
-  softUpdateFrom(challenger, alpha = 0.05) {
-    const a = Math.max(0.001, Math.min(1, alpha));
-    const keep = 1 - a;
-    let sq = 0;
-    for (let i = 0; i < this.hidSize; i++) {
-      const nb = keep * this.b1[i] + a * challenger.b1[i];
-      sq += (nb - this.b1[i]) ** 2;
-      this.b1[i] = nb;
-      for (let j = 0; j < this.inSize; j++) {
-        const nw = keep * this.w1[i][j] + a * challenger.w1[i][j];
-        sq += (nw - this.w1[i][j]) ** 2;
-        this.w1[i][j] = nw;
+  /** Forward pass of State Encoder + Value Critic + precomputed action-scorer state projection. */
+  _encodeState(x, w) {
+    const { inSize, hidSize, h2Size, actHidSize } = this.dims;
+    const h1 = new Float32Array(hidSize);
+    const w1 = w.w1, b1 = w.b1;
+    for (let i = 0; i < hidSize; i++) {
+      let s = b1[i];
+      const off = i * inSize;
+      for (let j = 0; j < inSize; j++) {
+        const xj = x[j];
+        if (xj !== 0) s += w1[off + j] * xj;
       }
+      h1[i] = Math.tanh(s);
     }
-    for (let i = 0; i < this.outSize; i++) {
-      const nb = keep * this.b2[i] + a * challenger.b2[i];
-      sq += (nb - this.b2[i]) ** 2;
-      this.b2[i] = nb;
-      for (let j = 0; j < this.hidSize; j++) {
-        const nw = keep * this.w2[i][j] + a * challenger.w2[i][j];
-        sq += (nw - this.w2[i][j]) ** 2;
-        this.w2[i][j] = nw;
-      }
+
+    const h2 = new Float32Array(h2Size);
+    const w2 = w.w2, b2 = w.b2;
+    for (let i = 0; i < h2Size; i++) {
+      let s = b2[i];
+      const off = i * hidSize;
+      for (let j = 0; j < hidSize; j++) s += w2[off + j] * h1[j];
+      h2[i] = Math.tanh(s);
     }
-    this.lastWeightDelta = Math.sqrt(sq);
+
+    // Value critic V(s)
+    let value = w.bv[0];
+    const wv = w.wv;
+    for (let j = 0; j < h2Size; j++) value += wv[j] * h2[j];
+
+    // Precompute state half of action scorer: sPart[i] = ba1[i] + sum_j wa1s[i,j] * h2[j]
+    const sPart = new Float32Array(actHidSize);
+    const wa1s = w.wa1s, ba1 = w.ba1;
+    for (let i = 0; i < actHidSize; i++) {
+      let s = ba1[i];
+      const off = i * h2Size;
+      for (let j = 0; j < h2Size; j++) s += wa1s[off + j] * h2[j];
+      sPart[i] = s;
+    }
+
+    return { h1, h2, value, sPart };
   }
 
-  forward(x) {
-    const h = new Array(this.hidSize);
-    for (let i = 0; i < this.hidSize; i++) {
-      let s = this.b1[i];
-      const row = this.w1[i];
-      for (let j = 0; j < this.inSize; j++) s += row[j] * x[j];
-      h[i] = Math.tanh(s);
+  /** Score one candidate action given precomputed state projection `sPart`. */
+  _scoreAction(sPart, actFeat, w, keepHidden = false) {
+    const { actSize, actHidSize } = this.dims;
+    const wa1a = w.wa1a, wa2 = w.wa2;
+    let logit = w.ba2[0];
+    const ah = keepHidden ? new Float32Array(actHidSize) : null;
+    for (let i = 0; i < actHidSize; i++) {
+      let s = sPart[i];
+      const off = i * actSize;
+      for (let k = 0; k < actSize; k++) {
+        const ak = actFeat[k];
+        if (ak !== 0) s += wa1a[off + k] * ak;
+      }
+      const a = Math.tanh(s);
+      if (ah) ah[i] = a;
+      logit += wa2[i] * a;
     }
-    const out = new Array(this.outSize);
-    for (let i = 0; i < this.outSize; i++) {
-      let s = this.b2[i];
-      const row = this.w2[i];
-      for (let j = 0; j < this.hidSize; j++) s += row[j] * h[j];
-      out[i] = 1 / (1 + Math.exp(-Math.max(-12, Math.min(12, s))));
-    }
-    return { h, out };
-  }
-
-  scoreAction(out, actionFeat) {
-    let s = 0;
-    for (let i = 0; i < this.outSize; i++) s += out[i] * (actionFeat[i] || 0);
-    return s;
+    return { logit: clamp(logit, -15, 15), ah };
   }
 
   /**
-   * D6-strength tactical prior. Scaled so it dominates a raw net until memory/imitations lock.
-   * Medium/Large use full D6 scores; Small uses a lighter blend.
-   */
-  _tacticalBonus(state, seat, kind, card, targetRel) {
-    const p = state.players?.[seat];
-    if (!p) return 0;
-    const depth = 6;
-    const scale = this.tier === 'small' ? 0.045 : 0.085; // map ~±40 heuristic → useful score
-    let b = 0;
-    if (kind === 'ascend') {
-      b += findValidAscensionSubset(p.bag || [], p.seq, p.mods || {}) ? 2.2 : -1.5;
-      return b;
-    }
-    if (kind === 'draft' && card) b += scoreDraftCard(card, p, state, depth) * scale;
-    else if ((kind === 'tuck' || kind === 'bag') && card) b += scoreTuckCard(card, p, depth) * scale;
-    else if ((kind === 'play' || kind === 'trick' || kind === 'discard') && card) {
-      b += scoreTrickCard(card, p, state, depth) * scale;
-    } else if (kind === 'ability') {
-      b += p.actingDone ? 0.15 : 0.55;
-    } else if (kind === 'chaos' && card?.type === 'major') {
-      const cid = card.majorId ?? 0;
-      const selfHarm = (cid === 13 && (p.bag?.length || 0) >= 2) || (cid === 12 && (p.hand?.length || 0) <= 3);
-      b += selfHarm ? -1.2 : 0.45;
-    } else if (kind === 'gamble') {
-      b -= 0.35;
-    } else if (kind === 'pass') {
-      b -= 0.1;
-    }
-    if (targetRel === 0) b += 0.05;
-    return b;
-  }
-
-  /**
-   * Seed / reinforce memory with a Depth-6 teacher action (does not require exploration).
-   * Used so Medium/Large start near D6 strength instead of ~30% random-net play.
-   */
-  noteTeacher(state, seat, kind, card, targetId = null, { strength = 0.85 } = {}) {
-    const sh = hashState(this.tier, state, seat);
-    const key = memoryActionKey(kind, card, targetId, state);
-    let mem = this.memory.get(sh);
-    if (!mem) {
-      mem = { explored: {}, bestKey: key, bestReturn: strength, locked: false, teacherKey: key };
-      this.memory.set(sh, mem);
-      this.memorySize = this.memory.size;
-      return;
-    }
-    mem.teacherKey = key;
-    const prev = mem.explored[key] || { return: -Infinity, n: 0 };
-    const n = prev.n + 1;
-    const avg = prev.n ? (prev.return * prev.n + strength) / n : strength;
-    mem.explored[key] = { return: avg, n };
-    // Teacher installs best unless a locked learned action already beats it clearly
-    if (!mem.locked || !mem.bestKey) {
-      mem.bestKey = key;
-      mem.bestReturn = Math.max(mem.bestReturn || -Infinity, avg);
-    } else if (key === mem.bestKey) {
-      mem.bestReturn = Math.max(mem.bestReturn, avg);
-    }
-    this.memorySize = this.memory.size;
-  }
-
-  /**
-   * Build scored candidates for card / meta decisions.
-   * items: [{ kind, card, targetId, targetRel, ... }]
-   */
-  rankCandidates(state, seat, items, handLimitMode = '10-7') {
-    const x = extractObs(this.tier, state, seat, handLimitMode);
-    const { h, out } = this.forward(x);
-    const sh = hashState(this.tier, state, seat);
-    const mem = this.memory.get(sh);
-    const ranked = items.map((it, idx) => {
-      const feat = encodeAction(this.tier, {
-        kind: it.kind,
-        card: it.card,
-        targetRel: it.targetRel,
-        phase: state.phase,
-        ascendReady: it.kind === 'ascend' ? 1 : 0,
-        threat: it.threat || 0,
-        risk: it.risk || 0
-      });
-      const key = memoryActionKey(it.kind, it.card, it.targetId, state);
-      const fineKey = actionKey(it.kind, it.card, it.targetId);
-      let score = this.scoreAction(out, feat) + this._tacticalBonus(state, seat, it.kind, it.card, it.targetRel);
-      if (mem?.bestKey === key) score += 3.5; // hard preference for locked best
-      if (mem?.explored?.[key]) score += 0.2 * Math.tanh(mem.explored[key].return || 0);
-      return { ...it, idx, key, fineKey, score, feat, x, h, out };
-    });
-    ranked.sort((a, b) => b.score - a.score);
-    return { ranked, x, h, out, stateHash: sh, mem };
-  }
-
-  /**
-   * Exhaustive / memory-aware pick among candidates.
-   * training=true → explore unseen coarse actions; eval/play → always locked best when known.
-   */
-  pickCandidate(state, seat, items, { training = false, exploreRate = 0, handLimitMode = '10-7', trajectory = null } = {}) {
-    if (!items?.length) return null;
-    const { ranked, stateHash, mem } = this.rankCandidates(state, seat, items, handLimitMode);
-
-    const pickBestLocked = () => {
-      if (!mem?.bestKey) return null;
-      const matches = ranked.filter(r => r.key === mem.bestKey);
-      return matches[0] || null; // already score-sorted
-    };
-
-    let chosen = ranked[0];
-    if (training) {
-      // Mostly follow teacher/best; only occasionally explore unseen keys (keeps WR from collapsing)
-      const exploreRoll = Math.random() < Math.max(0.08, exploreRate || 0.12);
-      if (!mem?.locked && exploreRoll) {
-        const unexplored = ranked.filter(r => !mem?.explored?.[r.key]);
-        if (unexplored.length) {
-          unexplored.sort((a, b) => (a.key < b.key ? -1 : 1));
-          chosen = unexplored[0];
-        } else {
-          if (mem && mem.bestKey) mem.locked = true;
-          chosen = pickBestLocked() || ranked[0];
-        }
-      } else {
-        chosen = pickBestLocked() || (mem?.teacherKey ? (ranked.find(r => r.key === mem.teacherKey) || ranked[0]) : ranked[0]);
-      }
-      // If every coarse action has been tried at least once, lock
-      if (mem && !mem.locked) {
-        const keys = new Set(ranked.map(r => r.key));
-        const seen = [...keys].every(k => mem.explored?.[k]);
-        if (seen && mem.bestKey) mem.locked = true;
-      }
-    } else {
-      // Eval / play: memory best → teacher → D6-biased net rank
-      chosen = pickBestLocked()
-        || (mem?.teacherKey ? ranked.find(r => r.key === mem.teacherKey) : null)
-        || ranked[0];
-    }
-
-    if (trajectory) {
-      trajectory.push({
-        x: chosen.x,
-        h: chosen.h,
-        out: chosen.out,
-        feat: chosen.feat,
-        key: chosen.key,
-        fineKey: chosen.fineKey,
-        stateHash,
-        kind: chosen.kind,
-        cardId: chosen.card ? cardUidId(chosen.card) : -1,
-        targetId: chosen.targetId ?? null,
-        exploring: !!(training && mem && !mem.locked && !mem.explored?.[chosen.key])
-      });
-    }
-    return chosen;
-  }
-
-  /** Yes/no meta head via synthetic candidates. */
-  decideYesNo(state, seat, kind, { training = false, exploreRate = 0, trajectory = null, handLimitMode = '10-7' } = {}) {
-    const p = state.players?.[seat];
-    // D6-style prior for meta actions
-    let teacherYes = false;
-    if (kind === 'ascend') {
-      teacherYes = !!(p && (p.actingDone || p.seq === 1 || (p.hand?.length || 0) >= (p.seq <= 3 ? 2 : 4) || (p.seq <= 3)));
-    } else if (kind === 'ability') {
-      teacherYes = true;
-    } else if (kind === 'chaos') {
-      const maj = (p?.hand || []).find(c => c.type === 'major');
-      const cid = maj?.majorId;
-      const selfHarm = cid != null && ((cid === 13 && (p.bag?.length || 0) >= 2) || (cid === 12 && (p.hand?.length || 0) <= 3) || (cid === 18 && !!findValidAscensionSubset(p.bag || [], p.seq, p.mods || {})));
-      teacherYes = !selfHarm && ((p?.hand?.length || 0) >= 3 || [9, 17, 19, 21].includes(cid));
-    } else if (kind === 'tuck') {
-      teacherYes = true;
-    } else if (kind === 'gamble') {
-      teacherYes = false;
-    } else if (kind === 'draft') {
-      teacherYes = true;
-    }
-    if (training && p) {
-      this.noteTeacher(state, seat, teacherYes ? kind : 'pass', null, null, { strength: 0.88 });
-    }
-    // Eval: follow locked memory else D6 teacher
-    if (!training) {
-      const sh = hashState(this.tier, state, seat);
-      const mem = this.memory.get(sh);
-      if (mem?.locked && mem.bestKey) {
-        return mem.bestKey.startsWith(`${kind}:`) || mem.bestKey === kind || mem.bestKey.startsWith(kind);
-      }
-      return teacherYes;
-    }
-    const items = [
-      { kind, card: null, targetId: null, targetRel: -1 },
-      { kind: 'pass', card: null, targetId: null, targetRel: -1 }
-    ];
-    const pick = this.pickCandidate(state, seat, items, { training, exploreRate, trajectory, handLimitMode });
-    return pick?.kind === kind;
-  }
-
-  selectCard(state, seat, candidates, phaseTag = 'trick', opts = {}) {
-    if (!candidates?.length) return null;
-    const kind =
-      phaseTag === 'draft' ? 'draft'
-        : phaseTag === 'bag' ? 'tuck'
-          : phaseTag === 'discard' ? 'discard'
-            : 'play';
-    const p = state.players?.[seat];
-    const d6Pick = () => {
-      if (!p) return candidates[0];
-      if (kind === 'draft') return pickBestByScore(candidates, c => scoreDraftCard(c, p, state, 6));
-      if (kind === 'tuck' || kind === 'bag') return pickBestByScore(candidates, c => scoreTuckCard(c, p, 6));
-      return pickBestByScore(candidates, c => scoreTrickCard(c, p, state, 6));
-    };
-    const teacher = d6Pick();
-    // Seed memory with Depth-6 teacher so Medium/Large start near D6 (~50%), not random (~30%)
-    if (opts.training && teacher) {
-      this.noteTeacher(state, seat, kind, teacher, null, { strength: 0.92 });
-    }
-
-    // Eval/play: pure D6 unless this coarse state has a LOCKED learned upgrade
-    if (!opts.training) {
-      const sh = hashState(this.tier, state, seat);
-      const mem = this.memory.get(sh);
-      if (mem?.locked && mem.bestKey) {
-        const items = candidates.map(card => ({ kind, card, targetId: null, targetRel: -1 }));
-        const { ranked } = this.rankCandidates(state, seat, items, opts.handLimitMode || '10-7');
-        const match = ranked.find(r => r.key === mem.bestKey);
-        if (match?.card) return match.card;
-      }
-      return teacher || candidates[0];
-    }
-
-    const items = candidates.map(card => ({ kind, card, targetId: null, targetRel: -1 }));
-    const pick = this.pickCandidate(state, seat, items, { ...opts, handLimitMode: opts.handLimitMode || '10-7' });
-    return pick?.card || teacher || candidates[0];
-  }
-
-  /**
-   * Native Unified Netlist Engine policy & RL selector.
-   * Operates directly over ALL legal netlist commands (BAG, DRAFT, TRICK, Ability, Chaos,
-   * TRICK_REWARD, ASCEND, TRIM, INTERRUPT, and pending choices) for both deterministic play
-   * (training=false) and full-episode RL training (training=true).
+   * Native Unified Netlist Engine selector (ZERO heuristic crutch at inference!).
+   * - `training: false, evalLive: false`: pure greedy argmax using frozen `championWeights` (if promoted).
+   * - `training: false, evalLive: true`: pure greedy argmax using live training `weights` (for validation).
+   * - `training: true`: stochastic softmax policy sampling using live `weights` + records full transition!
    */
   selectNetlistCommand(state, seat, scoredCommands, teacherOpt = null, {
     training = false,
+    evalLive = false,
     exploreRate = 0,
     trajectory = null,
-    teacherTrajectory = null,
     handLimitMode = '10-7',
     rng = null
   } = {}) {
     if (!scoredCommands?.length) return null;
-    const pl = state.players?.[seat];
-    const opps = (state.players || []).filter(o => o.id !== seat && !o.skippedThisRound);
-    const findByCode = (list, code) => (list || []).find(c => cardCode(c) === code) || null;
-    const relTarget = (tid) => {
-      if (tid == null) return -1;
-      const idx = opps.findIndex(o => o.id === tid);
-      return idx >= 0 ? idx : 0;
-    };
 
-    const toCandidate = (opt, idx) => {
-      const cat = opt.category || '';
-      const cmd = opt.cmd || '';
-      let kind = 'play';
-      let card = null;
-      let targetId = opt.meta?.targetId ?? null;
+    // Select active weight bank: frozen champion for play/sim/RR, live weights for training & candidate validation
+    const activeW = (!training && !evalLive && this.hasPromotedChampion && this.championWeights)
+      ? this.championWeights
+      : this.weights;
 
-      if (cat === 'bag') {
-        if (cmd.includes('+/')) {
-          kind = 'tuck';
-          card = findByCode(pl?.hand, opt.meta?.cardCode);
-        } else {
-          kind = 'discard';
-          card = findByCode(pl?.bag, opt.meta?.cardCode);
-        }
-      } else if (cat === 'draft') {
-        kind = 'draft';
-        card = findByCode(state.centerDraft, opt.meta?.cardCode);
-      } else if (cat === 'play') {
-        kind = 'play';
-        card = findByCode(pl?.hand, opt.meta?.cardCode);
-      } else if (cat === 'ability') {
-        kind = 'ability';
-      } else if (cat === 'chaos') {
-        kind = 'chaos';
-        const m = cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
-        const cid = m ? Number(m[1]) : null;
-        if (cid != null) card = (pl?.hand || []).find(c => c.type === 'major' && c.majorId === cid) || null;
-        if (targetId == null && m && m[2]) targetId = Number(m[2]) - 1;
-      } else if (cat === 'ascend') {
-        kind = 'ascend';
-        const firstCode = opt.meta?.cards?.[0];
-        if (firstCode) card = findByCode(pl?.bag, firstCode);
-      } else if (cat === 'reward') {
-        kind = cmd.endsWith('?0') ? 'pass' : 'gamble';
-        card = cmd.endsWith('?0') ? (state.trumpCard || null) : null;
-      } else if (cat === 'trim' || cat === 'discard') {
-        kind = 'discard';
-        const firstCode = opt.meta?.cards?.[0];
-        if (firstCode) card = findByCode(pl?.hand, firstCode);
-      } else if (cat === 'interrupt') {
-        kind = 'interrupt';
-        if (opt.meta?.cardCode) card = findByCode(pl?.hand, opt.meta.cardCode);
-        else if (opt.meta?.handCode) card = findByCode(pl?.hand, opt.meta.handCode);
-      } else if (cat === 'phase') {
-        kind = 'pass';
-      } else {
-        kind = 'pass';
-      }
-
+    // Fast path: only 1 legal command (no decision needed, still skip noisy 1-action gradient!)
+    if (scoredCommands.length === 1) {
       return {
-        kind,
-        card,
-        targetId,
-        targetRel: relTarget(targetId),
-        opt,
-        cmd,
-        idx,
-        hScore: Number.isFinite(opt.score) ? opt.score : 0
+        chosenOpt: scoredCommands[0],
+        scoredOptions: [{ ...scoredCommands[0], score: 0 }]
       };
-    };
-
-    const items = scoredCommands.map(toCandidate);
-    const teacherCmd = teacherOpt?.cmd || scoredCommands[0]?.cmd;
-    const teacherItem = items.find(it => it.cmd === teacherCmd) || items[0];
-
-    if (training && pl && teacherItem) {
-      this.noteTeacher(state, seat, teacherItem.kind, teacherItem.card, teacherItem.targetId, { strength: 0.90 });
     }
 
     const x = extractObs(this.tier, state, seat, handLimitMode);
-    const { h, out } = this.forward(x);
-    const stateHash = hashState(this.tier, state, seat);
-    const mem = this.memory.get(stateHash);
+    const enc = this._encodeState(x, activeW);
+    const K = scoredCommands.length;
+    const actFeats = new Array(K);
+    const logits = new Float32Array(K);
+    let maxL = -Infinity;
 
-    const maxH = Math.max(...items.map(it => it.hScore));
-    const minH = Math.min(...items.map(it => it.hScore));
-    const spanH = Math.max(1, maxH - minH);
-    // Small gives NN weights slightly higher relative influence; Medium/Large fuse NN + memory + Grandmaster prior
-    const nnWeight = this.tier === 'small' ? 0.45 : this.tier === 'medium' ? 0.42 : 0.36;
-    const teacherWeight = this.tier === 'small' ? 1.10 : this.tier === 'medium' ? 1.20 : 1.35;
-    const teacherTopH = teacherItem?.hScore ?? maxH;
-    const isMustWinAscend = state.phase === 'ASCEND' && pl?.seq === 1 && teacherItem?.kind === 'ascend';
+    for (let i = 0; i < K; i++) {
+      const af = encodeNetlistAction(this.tier, state, seat, scoredCommands[i], scoredCommands);
+      actFeats[i] = af;
+      const sc = this._scoreAction(enc.sPart, af, activeW, false);
+      logits[i] = sc.logit;
+      if (sc.logit > maxL) maxL = sc.logit;
+    }
 
-    const ranked = items.map(it => {
-      const feat = encodeAction(this.tier, {
-        kind: it.kind,
-        card: it.card,
-        targetRel: it.targetRel,
-        phase: state.phase,
-        ascendReady: it.kind === 'ascend' ? 1 : 0,
-        threat: 0,
-        risk: it.hScore < -60 ? 1 : 0
-      });
-      const key = memoryActionKey(it.kind, it.card, it.targetId, state);
-      const fineKey = actionKey(it.kind, it.card, it.targetId);
-      const hNorm = (it.hScore - minH) / spanH; // [0, 1]
-      const nnRaw = this.scoreAction(out, feat);
-      let score = nnRaw * nnWeight + hNorm * teacherWeight;
-      if (it.cmd === teacherCmd) score += 0.25;
-      if (it.hScore <= -100) score -= 4.0; // hard guard against clamped/suicidal commands
-      // Only allow coarse memory lock to override when within tactical plausibility of teacher
-      const withinPlausible = !isMustWinAscend && (teacherTopH - it.hScore) <= (this.tier === 'small' ? 55 : 85);
-      if (withinPlausible && mem?.locked && mem.bestKey === key) score += 1.6;
-      else if (withinPlausible && mem?.bestKey === key) score += 0.55;
-      if (withinPlausible && mem?.explored?.[key]) score += 0.22 * Math.tanh(mem.explored[key].return || 0);
-      return { ...it, key, fineKey, feat, x, h, out, score, withinPlausible };
-    });
+    // Softmax probabilities (crisp enough that Roll50 tracks greedy strength while exploring diverse lines)
+    const temp = training
+      ? clamp(0.82 - Math.min(0.32, (this.gamesTrained / 800) * 0.32), 0.50, 0.85)
+      : 1.0;
+    const invT = 1 / temp;
+    const probs = new Float32Array(K);
+    let sumExp = 0;
+    for (let i = 0; i < K; i++) {
+      const e = Math.exp(clamp((logits[i] - maxL) * invT, -20, 0));
+      probs[i] = e;
+      sumExp += e;
+    }
+    const invSum = 1 / (sumExp || 1);
+    for (let i = 0; i < K; i++) probs[i] *= invSum;
 
-    ranked.sort((a, b) => b.score - a.score || a.idx - b.idx);
-
-    const pickBestLocked = () => {
-      if (!mem?.bestKey) return null;
-      return ranked.find(r => r.key === mem.bestKey && r.withinPlausible && r.hScore > -100) || null;
-    };
-
-    const teacherRanked = ranked.find(r => r.cmd === teacherCmd) || ranked[0];
-    let chosen = ranked[0];
-
+    let chosenIdx = 0;
     if (training) {
-      const roll = typeof rng === 'function' ? rng() : Math.random();
-      const effEps = Math.max(0.08, exploreRate || this.epsilon || 0.12);
-      // Only explore sensible alternatives (avoid Bag -/card eviction loops, winning-ascend skips & clamped -500 actions)
-      const explorable = isMustWinAscend
-        ? [teacherRanked]
-        : ranked.filter(r =>
-          r.hScore > -60 &&
-          (teacherTopH - r.hScore) <= 90 &&
-          !(state.phase === 'BAG' && r.opt.category === 'bag' && r.cmd.includes('-/') && r.cmd !== teacherCmd)
-        );
-      if (!mem?.locked && roll < effEps && explorable.length > 1) {
-        const unexplored = explorable.filter(r => !mem?.explored?.[r.key]);
-        if (unexplored.length > 0) {
-          unexplored.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.idx - b.idx));
-          chosen = unexplored[0];
-        } else {
-          if (mem && mem.bestKey) mem.locked = true;
-          chosen = pickBestLocked() || ranked[0];
-        }
+      const u = typeof rng === 'function' ? rng() : Math.random();
+      const eps = Math.min(0.08, Math.max(0, exploreRate * 0.25));
+      if (eps > 0 && u < eps) {
+        const u2 = typeof rng === 'function' ? rng() : Math.random();
+        chosenIdx = Math.min(K - 1, Math.floor(u2 * K));
       } else {
-        chosen = pickBestLocked() || ranked[0];
-      }
-      if (mem && !mem.locked && explorable.length > 0) {
-        const keys = new Set(explorable.map(r => r.key));
-        if ([...keys].every(k => mem.explored?.[k]) && mem.bestKey) mem.locked = true;
+        const r = typeof rng === 'function' ? rng() : Math.random();
+        let acc = 0;
+        chosenIdx = K - 1;
+        for (let i = 0; i < K; i++) {
+          acc += probs[i];
+          if (r <= acc) { chosenIdx = i; break; }
+        }
       }
     } else {
-      // Deterministic eval / simulator / live play: locked learned upgrade -> fused NN + teacher ranking
-      chosen = (mem?.locked ? pickBestLocked() : null) || ranked[0];
+      // Deterministic greedy argmax — 100% pure NN logits!
+      for (let i = 1; i < K; i++) {
+        if (logits[i] > logits[chosenIdx]) chosenIdx = i;
+      }
     }
 
     if (trajectory) {
+      // Un-tempered logProb for exact PPO ratio under canonical policy (T=1)
+      let sumCanon = 0;
+      for (let i = 0; i < K; i++) sumCanon += Math.exp(clamp(logits[i] - maxL, -20, 0));
+      const oldLogProb = (logits[chosenIdx] - maxL) - Math.log(sumCanon || 1);
+      const teacherIdx = teacherOpt?.cmd
+        ? scoredCommands.findIndex(o => o.cmd === teacherOpt.cmd)
+        : -1;
+      // Soft teacher policy distribution (T_teacher=22): gentle on near-ties, zero tolerance for -200pt blunders!
+      let teacherProbs = null;
+      if (teacherIdx >= 0 && typeof scoredCommands[0]?.score === 'number') {
+        let maxS = -Infinity;
+        for (let i = 0; i < K; i++) {
+          const sc = Number(scoredCommands[i].score);
+          if (Number.isFinite(sc) && sc > maxS) maxS = sc;
+        }
+        if (Number.isFinite(maxS)) {
+          teacherProbs = new Float32Array(K);
+          let tSum = 0;
+          const invTT = 1 / 10;
+          for (let i = 0; i < K; i++) {
+            const sc = Number(scoredCommands[i].score);
+            const e = Number.isFinite(sc) ? Math.exp(clamp((sc - maxS) * invTT, -20, 0)) : 0;
+            teacherProbs[i] = e;
+            tSum += e;
+          }
+          if (tSum > 0) {
+            const invTS = 1 / tSum;
+            for (let i = 0; i < K; i++) teacherProbs[i] *= invTS;
+          } else {
+            teacherProbs = null;
+          }
+        }
+      }
       trajectory.push({
-        x: chosen.x,
-        h: chosen.h,
-        out: chosen.out,
-        feat: chosen.feat,
-        key: chosen.key,
-        fineKey: chosen.fineKey,
-        stateHash,
-        kind: chosen.kind,
-        cmd: chosen.cmd,
-        cardId: chosen.card ? cardUidId(chosen.card) : -1,
-        targetId: chosen.targetId ?? null,
-        exploring: !!(training && mem && !mem.locked && !mem.explored?.[chosen.key])
-      });
-    }
-    if (teacherTrajectory && teacherRanked) {
-      teacherTrajectory.push({
-        x: teacherRanked.x,
-        h: teacherRanked.h,
-        out: teacherRanked.out,
-        feat: teacherRanked.feat,
-        key: teacherRanked.key,
-        fineKey: teacherRanked.fineKey,
-        stateHash,
-        kind: teacherRanked.kind,
-        cmd: teacherRanked.cmd,
-        cardId: teacherRanked.card ? cardUidId(teacherRanked.card) : -1,
-        targetId: teacherRanked.targetId ?? null
+        obs: x,
+        actFeats,
+        chosenIdx,
+        oldLogProb,
+        value: enc.value,
+        teacherIdx,
+        teacherProbs,
+        reward: 0
       });
     }
 
+    const scoredOptions = scoredCommands
+      .map((opt, idx) => ({ ...opt, score: Number((logits[idx] * 100).toFixed(2)), logit: logits[idx], prob: probs[idx] }))
+      .sort((a, b) => b.score - a.score);
+
     return {
-      chosenOpt: chosen.opt,
-      scoredOptions: ranked.map(r => ({ ...r.opt, score: Number((r.score * 100).toFixed(2)) }))
+      chosenOpt: scoredCommands[chosenIdx],
+      scoredOptions,
+      value: enc.value
     };
   }
 
+  /** Pure NN Value Critic evaluation V(s) from `seat`'s POV (used by NN Lookahead Search!). */
+  evaluateStateValue(state, seat, { evalLive = false, handLimitMode = '10-7' } = {}) {
+    const activeW = (!evalLive && this.hasPromotedChampion && this.championWeights)
+      ? this.championWeights
+      : this.weights;
+    const x = extractObs(this.tier, state, seat, handLimitMode);
+    return this._encodeState(x, activeW).value;
+  }
+
+  /** Pure NN Policy scoring for all legal commands (sorted descending by NN logit, with softmax probs). */
+  scoreNetlistOptions(state, seat, legalCommands, { evalLive = false, handLimitMode = '10-7' } = {}) {
+    if (!legalCommands?.length) return { scoredOptions: [], value: 0 };
+    const activeW = (!evalLive && this.hasPromotedChampion && this.championWeights)
+      ? this.championWeights
+      : this.weights;
+    const x = extractObs(this.tier, state, seat, handLimitMode);
+    const enc = this._encodeState(x, activeW);
+    const K = legalCommands.length;
+    const logits = new Float32Array(K);
+    let maxL = -Infinity;
+    for (let i = 0; i < K; i++) {
+      const af = encodeNetlistAction(this.tier, state, seat, legalCommands[i], legalCommands);
+      const sc = this._scoreAction(enc.sPart, af, activeW, false);
+      logits[i] = sc.logit;
+      if (sc.logit > maxL) maxL = sc.logit;
+    }
+    let sumExp = 0;
+    const probs = new Float32Array(K);
+    for (let i = 0; i < K; i++) {
+      const e = Math.exp(clamp(logits[i] - maxL, -20, 0));
+      probs[i] = e;
+      sumExp += e;
+    }
+    const invSum = 1 / (sumExp || 1);
+    const scoredOptions = legalCommands
+      .map((opt, idx) => ({
+        ...opt,
+        score: Number((logits[idx] * 100).toFixed(2)),
+        logit: logits[idx],
+        prob: probs[idx] * invSum
+      }))
+      .sort((a, b) => b.logit - a.logit);
+    return { scoredOptions, value: enc.value };
+  }
+
   /**
-   * Update memory with episode return.
-   * Does NOT touch champion weights (that only happens on validation promotion).
-   * Locked states keep their bestKey unless a challenger beats it by a clear margin with samples.
+   * Pure NN card selector for legacy live-UI helper calls (zero heuristic crutch).
    */
-  updateMemoryFromTrajectory(trajectory, episodeReturn) {
-    if (!trajectory?.length) return { improved: 0 };
-    let improved = 0;
-    const T = trajectory.length;
-    for (let t = 0; t < T; t++) {
-      const step = trajectory[t];
-      const ret = episodeReturn * Math.pow(0.97, T - 1 - t);
-      let mem = this.memory.get(step.stateHash);
-      if (!mem) {
-        mem = { explored: {}, bestKey: null, bestReturn: -Infinity, locked: false };
-        this.memory.set(step.stateHash, mem);
-      }
-      const prev = mem.explored[step.key] || { return: -Infinity, n: 0 };
-      const n = prev.n + 1;
-      const avg = prev.n ? (prev.return * prev.n + ret) / n : ret;
-      mem.explored[step.key] = { return: avg, n };
-
-      // Protect D6 teacher: episode noise must clearly beat teacher before replacing
-      const teacherFloor = mem.teacherKey ? 0.75 : -Infinity;
-      const incumbent = Math.max(mem.bestReturn || -Infinity, teacherFloor);
-      const margin = mem.locked ? 0.2 : (mem.teacherKey ? 0.25 : 0.05);
-      const minN = mem.locked || mem.teacherKey ? 4 : 1;
-      if (step.key === mem.teacherKey) {
-        // Keep teacher as best while learning; don't demote on a few losses
-        if (!mem.locked) {
-          mem.bestKey = mem.teacherKey;
-          mem.bestReturn = Math.max(mem.bestReturn || -Infinity, 0.7);
-        }
-      } else if (n >= minN && avg > incumbent + margin) {
-        mem.bestReturn = avg;
-        mem.bestKey = step.key;
-        improved++;
-      } else if (!mem.bestKey) {
-        mem.bestKey = step.key;
-        mem.bestReturn = avg;
-        improved++;
-      }
+  selectCard(state, seat, candidates, phaseTag = 'trick', opts = {}) {
+    if (!candidates?.length) return null;
+    if (candidates.length === 1) return candidates[0];
+    const activeW = (!opts.training && !opts.evalLive && this.hasPromotedChampion && this.championWeights)
+      ? this.championWeights
+      : this.weights;
+    const x = extractObs(this.tier, state, seat, opts.handLimitMode || '10-7');
+    const enc = this._encodeState(x, activeW);
+    const kind = phaseTag === 'draft' ? 'draft' : phaseTag === 'bag' ? 'tuck' : phaseTag === 'discard' ? 'discard' : 'play';
+    let bestIdx = 0, bestL = -Infinity;
+    for (let i = 0; i < candidates.length; i++) {
+      const af = encodeAction(this.tier, { kind, card: candidates[i] });
+      const { logit } = this._scoreAction(enc.sPart, af, activeW, false);
+      if (logit > bestL) { bestL = logit; bestIdx = i; }
     }
-    this.memorySize = this.memory.size;
-    return { improved };
+    return candidates[bestIdx];
   }
 
-  /** Supervised pull toward remembered best + policy gradient on episode return. */
-  trainEpisode(trajectory, reward) {
-    if (!trajectory?.length) return;
-    this.updateMemoryFromTrajectory(trajectory, reward);
-    this.rewardBaseline = this.rewardBaseline * 0.95 + reward * 0.05;
-    const adv = Math.max(-2.5, Math.min(2.5, reward - this.rewardBaseline));
-    const gamma = 0.96;
-    const T = trajectory.length;
-    const stepLr = this.lr / Math.max(2, Math.min(16, T / 3));
-    const decay = 0.99985;
+  /** Pure NN yes/no helper for legacy live-UI calls. */
+  decideYesNo(state, seat, kind, opts = {}) {
+    const activeW = (!opts.training && !opts.evalLive && this.hasPromotedChampion && this.championWeights)
+      ? this.championWeights
+      : this.weights;
+    const x = extractObs(this.tier, state, seat, opts.handLimitMode || '10-7');
+    const enc = this._encodeState(x, activeW);
+    const lYes = this._scoreAction(enc.sPart, encodeAction(this.tier, { kind }), activeW, false).logit;
+    const lNo = this._scoreAction(enc.sPart, encodeAction(this.tier, { kind: 'pass' }), activeW, false).logit;
+    return lYes >= lNo;
+  }
 
-    for (let t = 0; t < T; t++) {
-      const step = trajectory[t];
-      const { x, feat } = step;
-      const { h, out } = this.forward(x);
-      const disc = adv * Math.pow(gamma, T - 1 - t);
-      // Target: boost features of chosen / memory-best action
-      const mem = this.memory.get(step.stateHash);
-      const targetFeat = feat.slice();
-      if (mem?.bestKey && mem.bestKey !== step.key) {
-        // mild pull toward best remembered encoding via chosen feat still (we only have chosen feat)
-      }
-      const dOut = new Array(this.outSize);
-      for (let i = 0; i < this.outSize; i++) {
-        const target = Math.max(0, Math.min(1, (targetFeat[i] || 0) * (0.5 + 0.5 * Math.tanh(disc))));
-        dOut[i] = Math.max(-1, Math.min(1, (target - out[i]) * (0.35 + Math.abs(disc))));
-      }
-      const dH = new Array(this.hidSize).fill(0);
-      for (let i = 0; i < this.outSize; i++) {
-        for (let j = 0; j < this.hidSize; j++) {
-          dH[j] += dOut[i] * this.w2[i][j] * (1 - h[j] * h[j]);
-          this.w2[i][j] = this.w2[i][j] * decay + stepLr * dOut[i] * h[j];
-        }
-        this.b2[i] += stepLr * dOut[i];
-      }
-      for (let i = 0; i < this.hidSize; i++) {
-        const g = Math.max(-0.4, Math.min(0.4, stepLr * dH[i]));
-        if (Math.abs(g) < 1e-8) continue;
-        this.b1[i] += g;
-        const row = this.w1[i];
-        for (let k = 0; k < this.inSize; k++) row[k] = row[k] * decay + g * x[k];
-      }
+  /**
+   * Compute GAE returns & advantages for one completed episode and enqueue into rollout buffer.
+   * Optional `pairBaseline` (from Paired-Seed mirror on same deal!) strips out card-deal variance!
+   */
+  trainEpisode(trajectory, terminalReward, { learnFromHeuristic = false, flush = false, pairBaseline = null } = {}) {
+    if (!trajectory?.length) return;
+    const T = trajectory.length;
+    const gamma = this.gamma;
+    const lam = this.gaeLambda;
+
+    // Attach terminal reward to final step (dense step rewards are already in trajectory[t].reward!)
+    trajectory[T - 1].reward = (trajectory[T - 1].reward || 0) + terminalReward;
+
+    // GAE (Generalized Advantage Estimation)
+    let gae = 0;
+    for (let t = T - 1; t >= 0; t--) {
+      const tr = trajectory[t];
+      const nextV = t === T - 1 ? 0 : trajectory[t + 1].value;
+      const delta = tr.reward + gamma * nextV - tr.value;
+      gae = delta + gamma * lam * gae;
+      tr.ret = gae + tr.value;
+      // RLOO / Paired-Seed variance reduction: center advantage by the mirrored deal's average outcome!
+      tr.adv = pairBaseline != null ? (gae + 0.55 * (terminalReward - pairBaseline)) : gae;
     }
+
+    this.rewardBaseline = this.rewardBaseline * 0.95 + terminalReward * 0.05;
+    this._rolloutEpisodes.push({ trajectory, learnFromHeuristic });
     this.gamesTrained++;
-  }
 
-  /** Imitation toward heuristic / teacher trajectory keys. */
-  imitateTrajectory(trajectory, weight = 0.3) {
-    if (!trajectory?.length) return;
-    const stepLr = (this.lr * weight) / Math.max(4, Math.sqrt(trajectory.length));
-    for (const step of trajectory) {
-      const { x, feat } = step;
-      if (!feat) continue;
-      const { h, out } = this.forward(x);
-      const dOut = feat.map((f, i) => (f - out[i]));
-      const dH = new Array(this.hidSize).fill(0);
-      for (let i = 0; i < this.outSize; i++) {
-        for (let j = 0; j < this.hidSize; j++) {
-          dH[j] += dOut[i] * this.w2[i][j] * (1 - h[j] * h[j]);
-          this.w2[i][j] += stepLr * dOut[i] * h[j];
-        }
-        this.b2[i] += stepLr * dOut[i];
-      }
-      for (let i = 0; i < this.hidSize; i++) {
-        const g = stepLr * dH[i];
-        if (Math.abs(g) < 1e-8) continue;
-        this.b1[i] += g;
-        for (let k = 0; k < this.inSize; k++) this.w1[i][k] += g * x[k];
-      }
+    if (flush || this._rolloutEpisodes.length >= this.rolloutBatchEpisodes) {
+      this.flushRolloutBuffer();
     }
   }
+
+  /**
+   * Paired-Seed Advantage RL (RLOO/GRPO): train two mirrored trajectories from the EXACT same seed
+   * (NN as Seat 0 vs Seat 1), stripping out card-deal luck from PPO advantages!
+   */
+  trainPairedEpisodes(epA, epB, { learnFromHeuristic = false, flush = false } = {}) {
+    const rA = epA?.terminalReward ?? 0;
+    const rB = epB?.terminalReward ?? 0;
+    const pairMean = 0.5 * (rA + rB);
+    if (epA?.trajectory?.length) {
+      this.trainEpisode(epA.trajectory, rA, { learnFromHeuristic, flush: false, pairBaseline: pairMean });
+    }
+    if (epB?.trajectory?.length) {
+      this.trainEpisode(epB.trajectory, rB, { learnFromHeuristic, flush, pairBaseline: pairMean });
+    }
+  }
+
+  /**
+   * Flush buffered episodes and run clean Two-Stage Adam updates:
+   *  - Stage 1 (gamesTrained <= 300 & bestVal < 48%): Soft Teacher Policy Distillation + Value MSE
+   *    (ppoWeight = 0 so CE loss decreases smoothly & monotonically while eliminating -200pt blunders!).
+   *  - Stage 2 (post-mastery or pure self-play): Paired-Seed KL-Anchored Masked PPO with BC annealed
+   *    all the way to 0.0 (by ep 550) so RL is unshackled to exceed D6/D7's 50% ceiling!
+   */
+  flushRolloutBuffer() {
+    if (!this._rolloutEpisodes.length) return;
+    const transitions = [];
+    let anyTeacher = false;
+    for (const ep of this._rolloutEpisodes) {
+      if (ep.learnFromHeuristic) anyTeacher = true;
+      for (const tr of ep.trajectory) {
+        const item = { ...tr, useTeacher: ep.learnFromHeuristic && tr.teacherIdx >= 0 };
+        transitions.push(item);
+        if (item.useTeacher) {
+          const compact = {
+            obs: item.obs,
+            actFeats: item.actFeats,
+            chosenIdx: item.chosenIdx,
+            oldLogProb: item.oldLogProb,
+            teacherIdx: item.teacherIdx,
+            teacherProbs: item.teacherProbs || null,
+            ret: item.ret,
+            advNorm: 0,
+            useTeacher: true
+          };
+          if (this._replayBuf.length < this._replayCap) {
+            this._replayBuf.push(compact);
+          } else {
+            this._replayBuf[this._replayPos] = compact;
+            this._replayPos = (this._replayPos + 1) % this._replayCap;
+          }
+        }
+      }
+    }
+    this._rolloutEpisodes = [];
+    if (transitions.length === 0) return;
+
+    // Normalize advantages across the fresh on-policy rollout batch
+    let meanAdv = 0;
+    for (const tr of transitions) meanAdv += tr.adv;
+    meanAdv /= transitions.length;
+    let varAdv = 0;
+    for (const tr of transitions) varAdv += (tr.adv - meanAdv) ** 2;
+    const stdAdv = Math.sqrt(varAdv / transitions.length) + 1e-6;
+    for (const tr of transitions) tr.advNorm = clamp((tr.adv - meanAdv) / stdAdv, -3.5, 3.5);
+
+    // Clean Two-Stage Schedule:
+    // Stage 1: Pure Soft Teacher Distillation + Value MSE (ZERO PPO noise fighting CE!)
+    // Stage 2: Paired-Seed KL-Anchored PPO with BC annealed smoothly 0.25 -> 0.0 so RL beats D6/D7!
+    const epCount = this.gamesTrained;
+    const mastered = (this.bestValRate || 0) >= 0.48;
+    const inStage1 = anyTeacher && !mastered && epCount <= 300;
+    const stage2Decay = clamp(1 - Math.max(0, epCount - 300) / 300, 0, 1);
+    const bcWeight = anyTeacher ? (inStage1 ? 1.0 : (0.12 + 0.18 * stage2Decay)) : 0;
+    const ppoWeight = anyTeacher ? (inStage1 ? 0.0 : 0.75) : 1.0;
+    const useKlAnchor = !inStage1 && this.hasPromotedChampion && !!this.championWeights;
+
+    const epochs = inStage1 ? 3 : this.ppoEpochs;
+    const N = transitions.length;
+    const idxOrder = new Int32Array(N);
+    for (let i = 0; i < N; i++) idxOrder[i] = i;
+
+    let ceSum = 0, ceCnt = 0, vLossSum = 0, top1Hits = 0, entSum = 0, totalSamples = 0;
+    let rngS = ((this.gamesTrained * 7919 + this._adamT * 31 + 17) >>> 0) || 1;
+    const nextRandInt = (mod) => {
+      rngS = (Math.imul(1664525, rngS) + 1013904223) >>> 0;
+      return rngS % mod;
+    };
+
+    for (let epoch = 0; epoch < epochs; epoch++) {
+      for (let i = N - 1; i > 0; i--) {
+        const j = nextRandInt(i + 1);
+        const tmp = idxOrder[i]; idxOrder[i] = idxOrder[j]; idxOrder[j] = tmp;
+      }
+
+      for (let start = 0; start < N; start += this.miniBatchSize) {
+        const end = Math.min(N, start + this.miniBatchSize);
+        let batchLen = 0;
+        zeroInPlace(this._gradAcc);
+
+        // 1. Fresh on-policy batch
+        for (let bi = start; bi < end; bi++) {
+          const tr = transitions[idxOrder[bi]];
+          const stats = this._accumulateTransitionGrad(tr, ppoWeight, tr.useTeacher ? bcWeight : 0, useKlAnchor);
+          if (stats.ceLoss != null) { ceSum += stats.ceLoss; ceCnt++; if (stats.top1) top1Hits++; }
+          vLossSum += stats.valLoss;
+          entSum += stats.entropy;
+          totalSamples++;
+          batchLen++;
+        }
+
+        // 2. Replay mini-batch (balanced cross-pathway distillation across all 22 Pathways & 22 Chaos cards!)
+        if (anyTeacher && bcWeight > 0.05 && this._replayBuf.length >= 64) {
+          const repN = Math.min(48, Math.floor((end - start) * 0.75));
+          const rLen = this._replayBuf.length;
+          for (let ri = 0; ri < repN; ri++) {
+            const rtr = this._replayBuf[nextRandInt(rLen)];
+            this._accumulateTransitionGrad(rtr, 0, bcWeight, false);
+            batchLen++;
+          }
+        }
+
+        this._applyAdamStep(batchLen);
+      }
+    }
+
+    if (totalSamples > 0) {
+      const ceAvg = ceCnt > 0 ? ceSum / ceCnt : null;
+      const vAvg = vLossSum / totalSamples;
+      // Smooth EMA on reported losses so chart reflects true convergence trend (strictly positive!)
+      this.lastCeLoss = ceAvg != null ? +(this.lastCeLoss != null ? (this.lastCeLoss * 0.7 + ceAvg * 0.3) : ceAvg).toFixed(4) : this.lastCeLoss;
+      this.lastValLoss = +(this.lastValLoss != null ? (this.lastValLoss * 0.7 + vAvg * 0.3) : vAvg).toFixed(4);
+      this.lastLoss = this.lastCeLoss != null ? this.lastCeLoss : this.lastValLoss;
+      this.lastTop1Acc = ceCnt > 0 ? +(this.lastTop1Acc != null ? (this.lastTop1Acc * 0.7 + (top1Hits / ceCnt) * 0.3) : (top1Hits / ceCnt)).toFixed(4) : this.lastTop1Acc;
+      this.lastEntropy = +(entSum / totalSamples).toFixed(4);
+    }
+  }
+
+  /** Exact analytical gradient for one transition (Stage-1 CE+Value or Stage-2 KL-Anchored PPO). */
+  _accumulateTransitionGrad(tr, ppoWeight, bcWeight, useKlAnchor = false) {
+    const w = this.weights;
+    const g = this._gradAcc;
+    const { inSize, hidSize, h2Size, actSize, actHidSize } = this.dims;
+    const x = tr.obs;
+    const actFeats = tr.actFeats;
+    const K = actFeats.length;
+
+    const enc = this._encodeState(x, w);
+    const { h1, h2, value, sPart } = enc;
+
+    const logits = new Float32Array(K);
+    const ahs = new Array(K);
+    let maxL = -Infinity;
+    let argmaxK = 0;
+    for (let k = 0; k < K; k++) {
+      const sc = this._scoreAction(sPart, actFeats[k], w, true);
+      logits[k] = sc.logit;
+      ahs[k] = sc.ah;
+      if (sc.logit > maxL) { maxL = sc.logit; argmaxK = k; }
+    }
+
+    // Softmax & logProbs
+    const probs = new Float32Array(K);
+    let sumExp = 0;
+    for (let k = 0; k < K; k++) {
+      const e = Math.exp(clamp(logits[k] - maxL, -20, 0));
+      probs[k] = e;
+      sumExp += e;
+    }
+    const logZ = Math.log(sumExp || 1);
+    const logProbs = new Float32Array(K);
+    let entropy = 0;
+    for (let k = 0; k < K; k++) {
+      probs[k] /= (sumExp || 1);
+      logProbs[k] = (logits[k] - maxL) - logZ;
+      entropy -= probs[k] * logProbs[k];
+    }
+
+    const dLogit = new Float32Array(K);
+    let ceLoss = null;
+    let top1 = false;
+
+    // 1. Masked PPO Clipped Surrogate (Stage 2 / Pure RL)
+    if (ppoWeight > 0) {
+      const c = tr.chosenIdx;
+      const adv = tr.advNorm;
+      const ratio = Math.exp(clamp(logProbs[c] - tr.oldLogProb, -4, 4));
+      const unclippedActive = (adv >= 0 && ratio <= 1 + this.clipEps) || (adv < 0 && ratio >= 1 - this.clipEps);
+      if (unclippedActive) {
+        const coeff = -ppoWeight * ratio * adv;
+        for (let k = 0; k < K; k++) {
+          dLogit[k] += coeff * ((k === c ? 1 : 0) - probs[k]);
+        }
+      }
+      // Entropy bonus only during active RL exploration
+      if (this.entCoef > 0) {
+        for (let k = 0; k < K; k++) {
+          dLogit[k] += this.entCoef * probs[k] * (logProbs[k] + entropy);
+        }
+      }
+    }
+
+    // 2. KL Anchor to Frozen Champion (Stage 2 anti-collapse regularization!)
+    if (useKlAnchor && this.klCoef > 0 && this.championWeights) {
+      const cEnc = this._encodeState(x, this.championWeights);
+      const cLogits = new Float32Array(K);
+      let cMax = -Infinity;
+      for (let k = 0; k < K; k++) {
+        const sc = this._scoreAction(cEnc.sPart, actFeats[k], this.championWeights, false);
+        cLogits[k] = sc.logit;
+        if (sc.logit > cMax) cMax = sc.logit;
+      }
+      let cSum = 0;
+      for (let k = 0; k < K; k++) cSum += Math.exp(clamp(cLogits[k] - cMax, -20, 0));
+      const invC = 1 / (cSum || 1);
+      // Forward KL(p_champ || p_live): gradient wrt logit_k is klCoef * (probs[k] - p_champ[k])!
+      for (let k = 0; k < K; k++) {
+        const pChamp = Math.exp(clamp(cLogits[k] - cMax, -20, 0)) * invC;
+        dLogit[k] += this.klCoef * (probs[k] - pChamp);
+      }
+    }
+
+    // 3. Soft Teacher Distillation / Contrastive Cross-Entropy (gentle on near-ties, zero tolerance for blunders!)
+    if (tr.teacherIdx >= 0 && tr.teacherIdx < K) {
+      const ti = tr.teacherIdx;
+      top1 = argmaxK === ti;
+      const tProbs = (tr.teacherProbs && tr.teacherProbs.length === K) ? tr.teacherProbs : null;
+      if (tProbs) {
+        let sCe = 0;
+        for (let k = 0; k < K; k++) {
+          if (tProbs[k] > 1e-6) sCe -= tProbs[k] * logProbs[k];
+          if (bcWeight > 0) dLogit[k] += bcWeight * (probs[k] - tProbs[k]);
+        }
+        ceLoss = sCe;
+      } else {
+        ceLoss = -logProbs[ti];
+        if (bcWeight > 0) {
+          for (let k = 0; k < K; k++) {
+            dLogit[k] += bcWeight * (probs[k] - (k === ti ? 1 : 0));
+          }
+        }
+      }
+    }
+
+    // Backprop through Action Scorer -> dSPart (shared across all K actions!)
+    const dSPart = new Float32Array(actHidSize);
+    const wa2 = w.wa2;
+    const gWa2 = g.wa2, gBa2 = g.ba2, gWa1a = g.wa1a;
+
+    for (let k = 0; k < K; k++) {
+      const dl = dLogit[k];
+      if (Math.abs(dl) < 1e-8) continue;
+      gBa2[0] += dl;
+      const ah = ahs[k];
+      const af = actFeats[k];
+      for (let i = 0; i < actHidSize; i++) {
+        const ai = ah[i];
+        gWa2[i] += dl * ai;
+        const dPre = dl * wa2[i] * (1 - ai * ai);
+        dSPart[i] += dPre;
+        const off = i * actSize;
+        for (let m = 0; m < actSize; m++) {
+          const am = af[m];
+          if (am !== 0) gWa1a[off + m] += dPre * am;
+        }
+      }
+    }
+
+    // Backprop dSPart -> wa1s, ba1, dh2
+    const dh2 = new Float32Array(h2Size);
+    const wa1s = w.wa1s, gWa1s = g.wa1s, gBa1 = g.ba1;
+    for (let i = 0; i < actHidSize; i++) {
+      const ds = dSPart[i];
+      if (Math.abs(ds) < 1e-8) continue;
+      gBa1[i] += ds;
+      const off = i * h2Size;
+      for (let j = 0; j < h2Size; j++) {
+        gWa1s[off + j] += ds * h2[j];
+        dh2[j] += ds * wa1s[off + j];
+      }
+    }
+
+    // 4. Value Critic MSE Loss (always trains cleanly so V(s) is calibrated!)
+    const errV = clamp(value - tr.ret, -3.0, 3.0);
+    const valLoss = 0.5 * errV * errV;
+    const dV = this.vfCoef * errV;
+    g.bv[0] += dV;
+    const wv = w.wv, gWv = g.wv;
+    for (let j = 0; j < h2Size; j++) {
+      gWv[j] += dV * h2[j];
+      dh2[j] += dV * wv[j];
+    }
+
+    // Backprop dh2 -> w2, b2 -> dh1
+    const dh1 = new Float32Array(hidSize);
+    const w2 = w.w2, gW2 = g.w2, gB2 = g.b2;
+    for (let i = 0; i < h2Size; i++) {
+      const dPre = dh2[i] * (1 - h2[i] * h2[i]);
+      if (Math.abs(dPre) < 1e-8) continue;
+      gB2[i] += dPre;
+      const off = i * hidSize;
+      for (let j = 0; j < hidSize; j++) {
+        gW2[off + j] += dPre * h1[j];
+        dh1[j] += dPre * w2[off + j];
+      }
+    }
+
+    // Backprop dh1 -> w1, b1
+    const gW1 = g.w1, gB1 = g.b1;
+    for (let i = 0; i < hidSize; i++) {
+      const dPre = dh1[i] * (1 - h1[i] * h1[i]);
+      if (Math.abs(dPre) < 1e-8) continue;
+      gB1[i] += dPre;
+      const off = i * inSize;
+      for (let j = 0; j < inSize; j++) {
+        const xj = x[j];
+        if (xj !== 0) gW1[off + j] += dPre * xj;
+      }
+    }
+
+    return { ceLoss, top1, valLoss, entropy };
+  }
+
+  /** Apply one AdamW update with global L2 gradient norm clipping (maxNorm=1.0). */
+  _applyAdamStep(batchLen) {
+    const invB = 1 / Math.max(1, batchLen);
+    let normSq = 0;
+    for (const k of WEIGHT_KEYS) {
+      const g = this._gradAcc[k];
+      for (let i = 0; i < g.length; i++) {
+        const gi = g[i] * invB;
+        g[i] = gi;
+        normSq += gi * gi;
+      }
+    }
+    const norm = Math.sqrt(normSq);
+    const maxNorm = 1.0;
+    const clipScale = norm > maxNorm ? maxNorm / norm : 1.0;
+
+    this._adamT++;
+    this.gradSteps++;
+    const beta1 = 0.9, beta2 = 0.999, eps = 1e-8;
+    const corr1 = 1 - Math.pow(beta1, this._adamT);
+    const corr2 = 1 - Math.pow(beta2, this._adamT);
+    // Gentle inverse-sqrt LR annealing so 1000-5000ep runs settle cleanly without bouncing
+    const lr = Math.max(0.0004, this.lr / Math.sqrt(1 + this.gradSteps / 1500));
+    const wd = this.weightDecay;
+    let deltaSq = 0;
+
+    for (const k of WEIGHT_KEYS) {
+      const p = this.weights[k];
+      const g = this._gradAcc[k];
+      const m = this._adamM[k];
+      const v = this._adamV[k];
+      const isBias = k.startsWith('b');
+      for (let i = 0; i < p.length; i++) {
+        const gi = g[i] * clipScale;
+        const mi = beta1 * m[i] + (1 - beta1) * gi;
+        const vi = beta2 * v[i] + (1 - beta2) * gi * gi;
+        m[i] = mi;
+        v[i] = vi;
+        const step = lr * (mi / corr1) / (Math.sqrt(vi / corr2) + eps);
+        const decay = isBias ? 0 : lr * wd * p[i];
+        const d = step + decay;
+        p[i] -= d;
+        deltaSq += d * d;
+      }
+    }
+    this.lastWeightDelta = Math.sqrt(deltaSq);
+  }
+
+  /** Compatibility no-op: contrastive BC is now unified directly inside trainEpisode/flushRolloutBuffer! */
+  imitateTrajectory() {}
 }

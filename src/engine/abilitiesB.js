@@ -182,14 +182,15 @@ export const ABILITIES_B = {
 
   z12q8_listener(state, { actor, interactive, tokens }) {
     if (actor.hand.length === 0) return;
-    const top3Before = state.grave.slice(0, 3).map(cardCode);
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Listener: Discard 1 Hand card to take any card from top 3 of Grave.', {
+    const top4Before = state.grave.slice(0, 4).map(cardCode);
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Listener: Discard 1 Hand card to take any card from top 4 of Grave (+1 draw if ≤3 Hand).', {
       type: 'LISTENER_GRAVE_PICK',
       actorId: actor.id,
-      candidates: top3Before
+      candidates: top4Before,
+      lowHandDraw: 3
     });
     if (deferred) return;
-    const pool = top3Before.map(code => state.grave.find(c => cardCode(c) === code)).filter(Boolean);
+    const pool = top4Before.map(code => state.grave.find(c => cardCode(c) === code)).filter(Boolean);
     if (pool.length > 0) {
       const best = [...pool].sort((a, b) => (b.rank || 10) - (a.rank || 10))[0];
       removeCardFromZone(state.grave, best.uid);
@@ -198,6 +199,7 @@ export const ABILITIES_B = {
       trackGainedCards(actor, best);
       tokens.push(`${pCode(actor.id)}: +${cardCode(best)}g`);
     }
+    if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
   },
 
   // P12S7 Shadow Ascetic: Discard 1 Hand card to dodge all attacks this round AND draw 1 at round end!
@@ -215,24 +217,26 @@ export const ABILITIES_B = {
     tokens.push('imm, endDraw1');
   },
 
-  // P12S6 Rose Bishop: Discard 1 Hand card to pull ANY 1 numbered card from top 4 of Grave directly into your Bag!
+  // P12S6 Rose Bishop: Discard 1 Hand card to pull ANY 1 numbered card from top 5 of Grave directly into Bag (else draw 1)!
   z12q6_rose_bishop(state, { actor, interactive, tokens }) {
+    if (actor.hand.length === 0) return;
     const maxP = actor.mods?.maxBag || 3;
-    if (actor.hand.length === 0 || actor.bag.length >= maxP) return;
-    const top4Nums = state.grave.slice(0, 4).filter(isNumberCard).map(cardCode);
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Rose Bishop: Discard 1 Hand card to pull 1 numbered card from top 4 of Grave into Bag.', {
+    const top5Nums = state.grave.slice(0, 5).filter(isNumberCard).map(cardCode);
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Rose Bishop: Discard 1 Hand card to pull 1 numbered card from top 5 of Grave into Bag (else draw 1).', {
       type: 'ROSE_BISHOP_BAG_PICK',
       actorId: actor.id,
-      candidates: top4Nums
+      candidates: top5Nums
     });
     if (deferred) return;
-    const pool = state.grave.slice(0, 4).filter(isNumberCard);
+    const pool = actor.bag.length < maxP ? state.grave.slice(0, 5).filter(isNumberCard) : [];
     if (pool.length > 0) {
       const pick = pool.find(c => c.rank === actor.seq || c.rank === 10 || c.rank <= actor.seq) || pool[0];
       removeCardFromZone(state.grave, pick.uid);
       actor.bag.push(pick);
       actor.mods.pulledFromGrave = true;
       tokens.push(`${pCode(actor.id)}: +/${cardCode(pick)}g`);
+    } else {
+      drawForPlayer(state, actor, 1, tokens);
     }
   },
 
@@ -251,52 +255,46 @@ export const ABILITIES_B = {
 
   z12q4_black_knight(state, { actor, interactive, tokens }) {
     if (actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Black Knight: Discard 1 Hand card for Bag Ascension Wildcard (+1 draw if ≤3 Hand).', {
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Black Knight: Discard 1 Hand card (+1 draw if ≤3 Hand) for +2 trick value & Bag Wildcard.', {
       type: 'SET_MODS',
       actorId: actor.id,
-      mods: { darkSubBonus: true },
+      mods: { darkSubBonus: true, trickBonusAdd: 2 },
       lowHandDraw: 3
     });
     if (deferred) return;
     actor.mods.darkSubBonus = true;
+    actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
     if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
-    tokens.push('darkSubWild');
+    tokens.push('darkSubWild, +2');
   },
 
   z12q3_trinity_templar(state, { actor, interactive, tokens }) {
     if (actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Trinity Templar: Discard 1 Hand card so EVERY opponent discards 1 (and draw 1).', {
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Trinity Templar: Discard 1 Hand card so EVERY opponent discards 1 and draw 2.', {
       type: 'BLOOD_RITUAL_RESOLVE',
-      actorId: actor.id
+      actorId: actor.id,
+      drawCount: 2
     });
     if (deferred) return;
     for (const o of getActiveOpponents(state, actor.id)) {
       const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: interactive && o.isHuman, autoResolveInterrupts: true, tokens });
       if (res.needsChoice) enqueuePending(state, res.needsChoice);
     }
-    drawForPlayer(state, actor, 1, tokens);
+    drawForPlayer(state, actor, 2, tokens);
   },
 
   z12q2_profane_presbyter(state, { actor, interactive, tokens }) {
-    const movable = actor.bag.filter(c => !isCardExiled(actor, c));
-    if (movable.length === 0) return;
-    if (interactive && actor.isHuman && movable.length > 1) {
-      enqueuePending(state, {
-        type: 'CHOOSE_CARD',
-        subtype: 'SACRIFICE_BAG_FOR_TEN',
-        seat: actor.id,
-        count: 1,
-        zone: 'bag',
-        candidates: movable.map(cardCode),
-        title: 'Profane Presbyter — Destroy 1 Bag Card to Make Next Card a Trump 10'
-      });
-      return;
-    }
-    const sac = movable[movable.length - 1];
-    removeCardFromZone(actor.bag, sac.uid);
-    state.grave.unshift(sac);
+    if (actor.hand.length === 0) return;
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Profane Presbyter: Discard 1 Hand card to draw 1 and turn next trick card into a Trump 10.', {
+      type: 'SET_MODS',
+      actorId: actor.id,
+      mods: { degenerateTen: true },
+      drawCount: 1
+    });
+    if (deferred) return;
     actor.mods.degenerateTen = true;
-    tokens.push(`${pCode(actor.id)}: -/${cardCode(sac)}, next=T10`);
+    drawForPlayer(state, actor, 1, tokens);
+    tokens.push('next=T10');
   },
 
   z12q1_dark_angel(state, { actor, interactive, tokens }) {

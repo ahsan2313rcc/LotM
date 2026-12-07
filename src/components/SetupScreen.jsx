@@ -131,15 +131,19 @@ export function SetupScreen({
                 className="bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1 text-xs font-bold text-emerald-300 outline-none focus:border-emerald-300"
                 title="Choose which AI or Neural Network brain controls opponents during live play"
               >
+                <option value="heuristic_7">Heuristic AI — Depth 7 (Lookahead)</option>
                 <option value="heuristic_6">Heuristic AI — Depth 6</option>
                 <option value="heuristic_5">Heuristic AI — Depth 5</option>
                 <option value="heuristic_4">Heuristic AI — Depth 4</option>
                 <option value="heuristic_3">Heuristic AI — Depth 3</option>
                 <option value="heuristic_2">Heuristic AI — Depth 2</option>
                 <option value="heuristic_1">Heuristic AI — Depth 1</option>
-                <option value="nn_small">NN Small (16→8)</option>
-                <option value="nn_medium">NN Medium (40→20)</option>
-                <option value="nn_large">NN Large (100→40)</option>
+                <option value="nn_small">NN Small · v3 PPO (~10K)</option>
+                <option value="nn_medium">NN Medium · v3 PPO (~19K)</option>
+                <option value="nn_large">NN Large · v3 PPO (~34K)</option>
+                <option value="nn_small_search">NN Small + Discovery Search</option>
+                <option value="nn_medium_search">NN Medium + Discovery Search</option>
+                <option value="nn_large_search">NN Large + Discovery Search</option>
               </select>
             </div>
 

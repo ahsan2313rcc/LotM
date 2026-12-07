@@ -86,9 +86,9 @@ export default function App() {
     } catch (_) {}
     return makeBrowserRLNet(tier, saved);
   };
-  if (!nnSmallRef.current) nnSmallRef.current = loadSavedTier('small', 'lotm_nn_rl_small_v1');
-  if (!nnMediumRef.current) nnMediumRef.current = loadSavedTier('medium', 'lotm_nn_rl_medium_v1');
-  if (!nnLargeRef.current) nnLargeRef.current = loadSavedTier('large', 'lotm_nn_rl_large_v1');
+  if (!nnSmallRef.current) nnSmallRef.current = loadSavedTier('small', 'lotm_nn_rl_small_v3');
+  if (!nnMediumRef.current) nnMediumRef.current = loadSavedTier('medium', 'lotm_nn_rl_medium_v3');
+  if (!nnLargeRef.current) nnLargeRef.current = loadSavedTier('large', 'lotm_nn_rl_large_v3');
   const nnEasyRef = nnSmallRef;
   const getActiveNN = () => {
     if (nnDifficulty === 'large') return nnLargeRef.current;
@@ -96,9 +96,9 @@ export default function App() {
     return nnSmallRef.current;
   };
   const getActiveStorageKey = () => {
-    if (nnDifficulty === 'large') return 'lotm_nn_rl_large_v1';
-    if (nnDifficulty === 'medium') return 'lotm_nn_rl_medium_v1';
-    return 'lotm_nn_rl_small_v1';
+    if (nnDifficulty === 'large') return 'lotm_nn_rl_large_v3';
+    if (nnDifficulty === 'medium') return 'lotm_nn_rl_medium_v3';
+    return 'lotm_nn_rl_small_v3';
   };
   const brainForTier = (tier = nnDifficulty) => (
     tier === 'large' ? 'nn_large' : tier === 'medium' ? 'nn_medium' : 'nn_small'
@@ -132,17 +132,19 @@ export default function App() {
   const makeAscentNet = () => getActiveNN();
   const isAscentBrain = (brain) =>
     brain === 'nn_small' || brain === 'nn_medium' || brain === 'nn_large'
+    || brain === 'nn_small_search' || brain === 'nn_medium_search' || brain === 'nn_large_search'
     || brain === 'nn_easy' || brain === 'nn_ascent' || brain === 'nn_hard';
   const selectCardLiveAscent = selectCardLivePolicy;
   const queryAscentYesNo = (net, state, pId) => queryPolicyYesNo(net, state, pId, 'meta_yesno');
   const makeCardNet = (brain) => {
-    if (brain === 'nn_large' || brain === 'nn_hard' || brain === 'nn_ascent') {
+    const base = String(brain || '').endsWith('_search') ? String(brain).slice(0, -7) : brain;
+    if (base === 'nn_large' || base === 'nn_hard' || base === 'nn_ascent') {
       return makeBrowserRLNet('large', nnLargeRef.current?.serialize?.());
     }
-    if (brain === 'nn_medium' || brain === 'nn_tabula') {
+    if (base === 'nn_medium' || base === 'nn_tabula') {
       return makeBrowserRLNet('medium', nnMediumRef.current?.serialize?.());
     }
-    if (brain === 'nn_small' || brain === 'nn_easy' || brain === 'nn') {
+    if (base === 'nn_small' || base === 'nn_easy' || base === 'nn') {
       return makeBrowserRLNet('small', nnSmallRef.current?.serialize?.());
     }
     return null;
@@ -150,12 +152,13 @@ export default function App() {
   const snapCardNet = (ref) => ref?.current?.serialize?.();
 
 
-  // Training Studio State (15% Exploration + RL Gradient Descent)
+  // Training Studio State (v3 Paired-Seed Actor-Critic + D7 Teacher + NN Discovery Search)
   const [trainMode, setTrainMode] = useState('nn_vs_heuristic'); // 'nn_vs_heuristic' | 'nn_selfplay'
   const [trainDepth, setTrainDepth] = useState(6);
   const [valOpponentDepth, setValOpponentDepth] = useState(6);
   const [valEveryN, setValEveryN] = useState(100); // fixed-interval greedy val; 0 = train-only
-  const [valGamesN, setValGamesN] = useState(40);
+  const [valGamesN, setValGamesN] = useState(60);
+  const [valNnSearch, setValNnSearch] = useState(false);
   const [ascentLookaheadDepth, setAscentLookaheadDepth] = useState(1);
   const [ascentTrainBlock, setAscentTrainBlock] = useState(50);
   const [ascentValGames, setAscentValGames] = useState(100);
@@ -2384,9 +2387,9 @@ export default function App() {
   };
 
   const storageKeyForTier = (tier) => {
-    if (tier === 'large') return 'lotm_nn_rl_large_v1';
-    if (tier === 'medium') return 'lotm_nn_rl_medium_v1';
-    return 'lotm_nn_rl_small_v1';
+    if (tier === 'large') return 'lotm_nn_rl_large_v3';
+    if (tier === 'medium') return 'lotm_nn_rl_medium_v3';
+    return 'lotm_nn_rl_small_v3';
   };
 
   const persistActiveNN = (nn, { quiet = false, tier = null, includeMemory = true } = {}) => {
@@ -2469,17 +2472,36 @@ export default function App() {
     stopTrainRef.current = false;
     const tier = nnDifficulty === 'large' ? 'large' : nnDifficulty === 'medium' ? 'medium' : 'small';
     const nn = getActiveNN(); // continue same in-memory net (loaded / previously trained)
-    const depth = Math.max(1, Math.min(6, Number(trainDepth) || 6));
-    const vDepth = Math.max(1, Math.min(6, Number(valOpponentDepth) || 6));
+    const depth = Math.max(1, Math.min(7, Number(trainDepth) || 6));
+    const vDepth = Math.max(1, Math.min(7, Number(valOpponentDepth) || 6));
     const everyN = Math.max(0, Math.min(100000, Number(valEveryN) || 0));
-    const vGames = Math.max(1, Math.min(5000, Number(valGamesN) || 20));
+    const vGames = Math.max(1, Math.min(5000, Number(valGamesN) || 60));
     const brain = brainForTier(tier);
+    const valBrain = valNnSearch ? `${brain}_search` : brain;
     const epStart = nn.gamesTrained || 0;
     const memStart = nn.memorySize || nn.memory?.size || 0;
     // Carry lifetime W/L/D + rounds across runs so the chart does not sawtooth-reset
     let done = 0;
     let blockWins = 0, blockLosses = 0, blockDraws = 0;
-    let blockRoundSum = 0;
+    const WIN_WINDOW = 50;
+    const recentWins = [];
+    const recentRounds = [];
+    const pushRecent = (isWin, rds) => {
+      recentWins.push(isWin ? 1 : 0);
+      recentRounds.push(rds || 0);
+      if (recentWins.length > WIN_WINDOW) recentWins.shift();
+      if (recentRounds.length > WIN_WINDOW) recentRounds.shift();
+    };
+    const calcSliding = () => {
+      const n = recentWins.length;
+      if (n === 0) return { rolling: 0, avgR: 0 };
+      let wSum = 0, rSum = 0;
+      for (let i = 0; i < n; i++) { wSum += recentWins[i]; rSum += recentRounds[i]; }
+      return {
+        rolling: Math.round(10000 * (wSum / n)) / 100,
+        avgR: Math.round(10 * (rSum / n)) / 10
+      };
+    };
     let wins = nn.lifetimeWins || 0;
     let losses = nn.lifetimeLosses || 0;
     let draws = nn.lifetimeDraws || 0;
@@ -2492,79 +2514,112 @@ export default function App() {
     let lastValSample = null;
     let promotions = nn.updatesCount || 0;
     let lastSeed = null;
-    // Learning = continuous train (memory + D6 teacher + episode return).
-    // Weights promote only from fixed-interval greedy val vs D{vDepth} — never from rolling train WR.
-    const promoteMargin = vGames >= 40 ? 0.02 : 0.03; // need clearer beat when sample is smaller
+    // Two-Stage learning: Stage 1 (CE+Replay+Value) -> Stage 2 (KL-Anchored PPO).
+    // Weights promote only from fixed-interval paired-seed greedy val vs D{vDepth}.
+    const promoteMargin = vGames >= 60 ? 0.012 : (vGames >= 40 ? 0.015 : 0.025);
     setNnBanner({
       tone: 'sky',
-      text: `Continuing ${tier} from ${epStart} ep · mem ${memStart} · train vs D${depth}` +
+      text: `Continuing ${tier} (${nn.paramCount || 0} params · ${nn.trainingStage}) from ${epStart} ep · fixed opponent D${depth}` +
         (everyN > 0
-          ? ` · greedy val ${vGames}g vs D${vDepth} every ${everyN} train (promote on +${Math.round(promoteMargin * 100)}pp)`
-          : ' · no mid-train val (train-only; rolling WR is chart-only)') +
-        ' · fresh seed each game'
+          ? ` · paired-seed greedy val ${vGames}g vs D${vDepth} every ${everyN} train`
+          : ' · train-only (no mid-train val)')
     });
-    setTrainProgress({ done: 0, total: count, promotions, lastValRate: lastValPct, avgRounds: null, memorySize: memStart });
+    setTrainProgress({
+      done: 0,
+      total: count,
+      promotions,
+      lastValRate: lastValPct,
+      rollingWinPct: null,
+      ceLoss: nn.lastCeLoss ?? null,
+      top1Acc: nn.lastTop1Acc != null ? Math.round(nn.lastTop1Acc * 100) : null,
+      stage: nn.trainingStage,
+      avgRounds: null,
+      memorySize: nn.paramCount || 0
+    });
 
+    // Fixed paired-seed validation benchmark: same seeds with swapped Seat 0/1 cuts variance in half!
+    const valSeedBase = 910000 + vDepth * 1000;
     const runValBlock = () => {
-      let vw = 0, vl = 0, vd = 0;
-      // Greedy eval on the live net (training:false → exploreRate 0); memory still guides locked bests
+      nn.flushRolloutBuffer?.();
+      let vw = 0, vl = 0, vd = 0, vRds = 0;
       const evalNet = nn;
-      const prevExplore = evalNet.epsilon;
-      evalNet.epsilon = 0;
-      for (let i = 0; i < vGames; i++) {
-        const nnFirst = Math.random() < 0.5;
-        const seatBrains = nnFirst ? [brain, `heuristic_${vDepth}`] : [`heuristic_${vDepth}`, brain];
-        const seed = freshGameSeed();
+      const pairs = Math.max(1, Math.floor(vGames / 2));
+      for (let i = 0; i < pairs; i++) {
+        const seed = valSeedBase + i * 37;
         lastSeed = seed;
-        const res = runUnifiedSimGame({
-          playerCount: 2,
-          handLimitMode,
-          seatBrains,
-          nnBank: {
-            nn: evalNet,
-            nnSmall: tier === 'small' ? evalNet : nnSmallRef.current,
-            nnMedium: tier === 'medium' ? evalNet : nnMediumRef.current,
-            nnLarge: tier === 'large' ? evalNet : nnLargeRef.current
-          },
-          training: false,
-          maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
-          seed,
-          initialDealerIdx: Math.floor(Math.random() * 2)
-        });
-        const nnSeat = nnFirst ? 0 : 1;
-        if (res.isDraw) vd++;
-        else if (res.winnerId === nnSeat) vw++;
-        else vl++;
+        for (let swap = 0; swap < 2; swap++) {
+          const nnFirst = swap === 0;
+          const seatBrains = nnFirst ? [valBrain, `heuristic_${vDepth}`] : [`heuristic_${vDepth}`, valBrain];
+          const res = runUnifiedSimGame({
+            playerCount: 2,
+            handLimitMode,
+            seatBrains,
+            nnBank: {
+              nn: evalNet,
+              nnSmall: tier === 'small' ? evalNet : nnSmallRef.current,
+              nnMedium: tier === 'medium' ? evalNet : nnMediumRef.current,
+              nnLarge: tier === 'large' ? evalNet : nnLargeRef.current
+            },
+            training: false,
+            evalLive: true, // evaluate LIVE candidate weights against frozen champion best!
+            nnSearch: !!valNnSearch,
+            maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
+            seed,
+            initialDealerIdx: swap
+          });
+          const nnSeat = nnFirst ? 0 : 1;
+          vRds += res.rounds || 0;
+          if (res.isDraw) vd++;
+          else if (res.winnerId === nnSeat) vw++;
+          else vl++;
+        }
       }
-      evalNet.epsilon = prevExplore;
       const played = Math.max(1, vw + vl + vd);
       const rate = vw / played;
+      const avgVRds = vRds / played;
       const samplePct = Math.round(100 * rate);
       const prevBest = nn.bestValRate || 0;
-      let action = `VAL ${samplePct}% vs D${vDepth} (${vGames}g greedy)`;
-      // Promote only on a clear greedy-val improvement — do NOT rollback on a noisy dip
-      // (rollback was undoing real memory/weight learning from rolling/sample noise).
-      if (rate > prevBest + promoteMargin || (prevBest === 0 && played >= Math.min(20, vGames))) {
-        nn.bestValRate = rate;
-        nn.bestValSnapshot = nn.serialize({ includeMemory: false });
+      const prevBestRds = nn.bestValAvgRounds ?? 99;
+      let action = `VAL ${samplePct}% vs D${vDepth} (${played}g paired)`;
+
+      const clearWin = rate > prevBest + promoteMargin;
+      const tieFaster = nn.hasPromotedChampion && Math.abs(rate - prevBest) <= 0.005 && avgVRds < prevBestRds - 0.5;
+      const firstBaseline = !nn.hasPromotedChampion;
+
+      if (clearWin || tieFaster || firstBaseline) {
+        nn.bestValRate = Math.max(rate, prevBest);
+        nn.bestValAvgRounds = avgVRds;
+        nn.championWinRate = nn.bestValRate;
         nn.promoteChampion?.(1);
         promotions = nn.updatesCount || promotions;
-        action = `VAL PROMOTE ${samplePct}% vs D${vDepth} (best was ${Math.round(100 * prevBest)}%)`;
+        action = `VAL PROMOTE ${samplePct}% vs D${vDepth} (avg ${avgVRds.toFixed(1)} rds; prev ${Math.round(100 * prevBest)}%)`;
         persistActiveNN(nn, { quiet: true, includeMemory: false });
+      } else if (nn.hasPromotedChampion && rate < prevBest - 0.14) {
+        // Only rollback on genuine catastrophic collapse (-14pp for 2 consecutive val blocks)
+        nn.consecutiveRegressions = (nn.consecutiveRegressions || 0) + 1;
+        if (nn.consecutiveRegressions >= 2) {
+          nn.rollbackToBestVal?.({ decayLr: true });
+          action = `VAL ${samplePct}% · ROLLBACK to frozen champion ${Math.round(100 * prevBest)}% (lr=${nn.lr.toExponential(1)})`;
+        } else {
+          action = `VAL ${samplePct}% vs D${vDepth} · dip (${nn.consecutiveRegressions}/2 before rollback) · champ held ${Math.round(100 * prevBest)}%`;
+        }
       } else {
-        action = `VAL ${samplePct}% vs D${vDepth} · best held ${Math.round(100 * (nn.bestValRate || prevBest))}% · keep training`;
+        nn.consecutiveRegressions = 0;
+        action = `VAL ${samplePct}% vs D${vDepth} · champ held ${Math.round(100 * (nn.bestValRate || prevBest))}%`;
       }
       lastValPct = Math.round(100 * (nn.bestValRate || rate));
       lastValSample = samplePct;
-      const blockPlayed = Math.max(1, blockWins + blockLosses + blockDraws);
-      const rolling = Math.round(10000 * (blockWins / blockPlayed)) / 100;
-      const blockAvgR = Math.round(10 * blockRoundSum / blockPlayed) / 10;
+      const { rolling, avgR } = calcSliding();
       setTrainLog(prev => [...prev, {
         ep: epStart + done,
         gamesTrained: nn.gamesTrained || 0,
         ascentScore: rolling,
         rollingWinPct: rolling,
-        avgRounds: blockAvgR,
+        avgRounds: avgR,
+        ceLoss: nn.lastCeLoss ?? null,
+        valLoss: nn.lastValLoss ?? null,
+        top1Acc: nn.lastTop1Acc != null ? Math.round(nn.lastTop1Acc * 100) : null,
+        stage: nn.trainingStage,
         valWinRate: lastValPct,
         valSample: samplePct,
         isVal: true,
@@ -2574,77 +2629,104 @@ export default function App() {
 
     const step = () => {
       if (stopTrainRef.current || done >= count) {
+        nn.flushRolloutBuffer?.();
+        if (everyN > 0 && done > 0 && done % everyN !== 0) runValBlock();
         const lifePlayed = Math.max(1, wins + losses + draws);
         const lifeWr = Math.round(100 * wins / lifePlayed);
-        const blockPlayed = Math.max(1, blockWins + blockLosses + blockDraws);
-        const blockWr = Math.round(100 * blockWins / blockPlayed);
-        const saved = persistActiveNN(nn, { quiet: true, includeMemory: true });
+        const { rolling: roll50 } = calcSliding();
+        const ceStr = nn.lastCeLoss != null ? ` · CE ${nn.lastCeLoss.toFixed(2)}` : '';
+        const top1Str = nn.lastTop1Acc != null ? ` (${Math.round(nn.lastTop1Acc * 100)}%)` : '';
+        persistActiveNN(nn, { quiet: true, includeMemory: false });
         setNnBanner({
           tone: 'emerald',
-          text: `Continued train ${done}g · block ${blockWr}% · lifetime ${lifeWr}% (W${wins}/L${losses}/D${draws}) · mem ${nn.memorySize || 0} · total ep ${nn.gamesTrained || 0}` +
-            (lastValPct != null ? ` · best val ${lastValPct}%` : '') +
-            (saved.mode === 'weights' ? ' · warn: mem not in localStorage' : '')
+          text: `Trained ${done}g vs D${depth} · roll50 ${Math.round(roll50)}%${ceStr}${top1Str} · lifetime ${lifeWr}% (W${wins}/L${losses}/D${draws}) · total ep ${nn.gamesTrained || 0}` +
+            (lastValPct != null ? ` · frozen champ ${lastValPct}% vs D${vDepth}` : '')
         });
         setTrainRunning(false);
         return;
       }
-      const chunk = Math.min(tier === 'large' ? 2 : 4, count - done);
-      for (let i = 0; i < chunk; i++) {
-        // Short warmup vs weaker heuristic, then full train depth (real Unified Netlist RL vs Grandmaster D6!)
-        const frac = done / Math.max(1, count);
-        const currDepth = frac < 0.15 ? Math.min(depth, 4) : depth;
-        const seed = freshGameSeed();
-        lastSeed = seed;
-        const nnFirst = Math.random() < 0.5;
-        const seatBrains = nnFirst ? [brain, `heuristic_${currDepth}`] : [`heuristic_${currDepth}`, brain];
-        const res = runUnifiedSimGame({
-          playerCount: 2,
-          handLimitMode,
-          seatBrains,
-          nnBank: {
-            nn,
-            nnSmall: tier === 'small' ? nn : nnSmallRef.current,
-            nnMedium: tier === 'medium' ? nn : nnMediumRef.current,
-            nnLarge: tier === 'large' ? nn : nnLargeRef.current
-          },
-          training: true,
-          learnFromHeuristic: true,
-          trainSeat: nnFirst ? 0 : 1,
-          maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
-          seed,
-          initialDealerIdx: Math.floor(Math.random() * 2)
-        });
+      const maxPairsPerTick = depth >= 7 ? 1 : (tier === 'large' ? 1 : 2);
+      const bankObj = {
+        nn,
+        nnSmall: tier === 'small' ? nn : nnSmallRef.current,
+        nnMedium: tier === 'medium' ? nn : nnMediumRef.current,
+        nnLarge: tier === 'large' ? nn : nnLargeRef.current
+      };
+      const recordRes = (res, nnSeat) => {
         done++;
         const rds = res.rounds || 0;
         roundSum += rds;
-        blockRoundSum += rds;
-        const nnSeat = nnFirst ? 0 : 1;
         if (res.isDraw) {
           draws++;
           blockDraws++;
+          pushRecent(false, rds);
           nn.recordMatchOutcome?.({ draw: true, rounds: rds });
         } else if (res.winnerId === nnSeat) {
           wins++;
           blockWins++;
+          pushRecent(true, rds);
           nn.recordMatchOutcome?.({ win: true, rounds: rds });
         } else {
           losses++;
           blockLosses++;
+          pushRecent(false, rds);
           nn.recordMatchOutcome?.({ loss: true, rounds: rds });
         }
-        // Fixed schedule only — rolling WR never triggers val / promote / rollback
         if (everyN > 0 && done % everyN === 0) runValBlock();
+      };
+      for (let p = 0; p < maxPairsPerTick && done < count && !stopTrainRef.current; p++) {
+        const seed = freshGameSeed();
+        lastSeed = seed;
+        const canPair = (count - done) >= 2 && typeof nn.trainPairedEpisodes === 'function';
+        const rA = runUnifiedSimGame({
+          playerCount: 2,
+          handLimitMode,
+          seatBrains: [brain, `heuristic_${depth}`],
+          nnBank: bankObj,
+          training: true,
+          learnFromHeuristic: true,
+          teacherDepth: depth,
+          trainSeat: 0,
+          deferTrain: canPair,
+          maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
+          seed,
+          initialDealerIdx: 0
+        });
+        if (canPair) {
+          const rB = runUnifiedSimGame({
+            playerCount: 2,
+            handLimitMode,
+            seatBrains: [`heuristic_${depth}`, brain],
+            nnBank: bankObj,
+            training: true,
+            learnFromHeuristic: true,
+            teacherDepth: depth,
+            trainSeat: 1,
+            deferTrain: true,
+            maxRounds: Math.max(20, Math.min(75, Number(roundLimit) || 50)),
+            seed,
+            initialDealerIdx: 1
+          });
+          nn.trainPairedEpisodes(rA.learnerEpisodes?.[0], rB.learnerEpisodes?.[0], { learnFromHeuristic: true });
+          recordRes(rA, 0);
+          recordRes(rB, 1);
+        } else {
+          recordRes(rA, 0);
+        }
       }
-      const blockPlayed = Math.max(1, blockWins + blockLosses + blockDraws);
-      const rolling = Math.round(10000 * (blockWins / blockPlayed)) / 100;
-      const blockAvgR = Math.round(10 * blockRoundSum / blockPlayed) / 10;
+      const { rolling, avgR } = calcSliding();
+      const top1Pct = nn.lastTop1Acc != null ? Math.round(nn.lastTop1Acc * 100) : null;
       setTrainProgress({
         done,
         total: count,
         promotions,
-        lastValRate: lastValSample != null ? lastValSample : (lastValPct != null ? lastValPct : Math.round(rolling)),
-        avgRounds: blockAvgR,
-        memorySize: nn.memorySize || nn.memory?.size || 0
+        lastValRate: lastValSample != null ? lastValSample : lastValPct,
+        rollingWinPct: rolling,
+        ceLoss: nn.lastCeLoss ?? null,
+        top1Acc: top1Pct,
+        stage: nn.trainingStage,
+        avgRounds: avgR,
+        memorySize: nn.paramCount || 0
       });
       if (done % 10 === 0 || done >= count) {
         setTrainLog(prev => [...prev, {
@@ -2652,15 +2734,17 @@ export default function App() {
           gamesTrained: nn.gamesTrained || 0,
           ascentScore: rolling,
           rollingWinPct: rolling,
-          avgRounds: blockAvgR,
+          avgRounds: avgR,
+          ceLoss: nn.lastCeLoss ?? null,
+          valLoss: nn.lastValLoss ?? null,
+          top1Acc: top1Pct,
+          stage: nn.trainingStage,
           valWinRate: undefined,
           valSample: lastValSample,
           isVal: false,
-          action: `train vs D${depth} · roll ${Math.round(rolling)}% · mem ${nn.memorySize || 0} · ep ${nn.gamesTrained || 0}` +
-            (lastSeed != null ? ` · seed ${lastSeed}` : '')
+          action: `${nn.trainingStage} vs D${depth} · roll50 ${Math.round(rolling)}% · CE ${nn.lastCeLoss != null ? nn.lastCeLoss.toFixed(2) : '—'}${top1Pct != null ? ` (${top1Pct}%)` : ''} · ep ${nn.gamesTrained || 0}`
         }].slice(-5000));
       }
-      // Weights-only checkpoint; full memory persist only at end (avoids multi-second freezes)
       if (done % 100 === 0) persistActiveNN(nn, { quiet: true, includeMemory: false });
       setTimeout(step, 0);
     };
@@ -2674,7 +2758,7 @@ export default function App() {
     reader.onload = (ev) => {
       try {
         const parsed = JSON.parse(String(ev.target?.result || '{}'));
-        if (parsed.kind === 'browser_rl_v1' || parsed.format === 'browser_rl_v1') {
+        if (parsed.kind === 'browser_rl_v3' || parsed.format === 'browser_rl_v3' || parsed.kind === 'browser_rl_v2' || parsed.format === 'browser_rl_v2' || parsed.kind === 'browser_rl_v1' || parsed.format === 'browser_rl_v1') {
           const tier = parsed.tier === 'large' || parsed.tier === 'medium' ? parsed.tier : 'small';
           const net = makeBrowserRLNet(tier, parsed);
           if (tier === 'large') nnLargeRef.current = net;
@@ -2762,6 +2846,8 @@ export default function App() {
         setValEveryN={setValEveryN}
         valGamesN={valGamesN}
         setValGamesN={setValGamesN}
+        valNnSearch={valNnSearch}
+        setValNnSearch={setValNnSearch}
         runOnlineLearn={runOnlineLearn}
         stopTrainRef={stopTrainRef}
         nnBanner={nnBanner}

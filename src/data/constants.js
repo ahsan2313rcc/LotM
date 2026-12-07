@@ -230,13 +230,13 @@ const PATHWAYS = [
     chaosTag: 'ch_12_hanged_man', chaosTiming: 'Anytime', chaosDesc: 'Discard 2 Hand cards to immediately tuck the top 2 cards of the Deck into your Bag.',
     seqs: {
       9: { name: 'Secrets Suppliant', ability: 'Listen: Discard 1 card from Hand to draw 2 cards from the Deck.', acting: 'Sacrifice a Hand card via Listen and tuck a Bag card or win the trick.', tag: 'z12q9_secrets_suppliant' },
-      8: { name: 'Listener', ability: 'Whispers: Discard 1 Hand card to take any 1 card from the top 3 of the Grave.', acting: 'Use Whispers to pull from Grave and play/tuck it or win the trick.', tag: 'z12q8_listener' },
+      8: { name: 'Listener', ability: 'Whispers: Discard 1 Hand card to take any 1 card from the top 4 of the Grave (and draw 1 if ≤3 Hand).', acting: 'Use Whispers to pull from Grave and play/tuck it or win the trick.', tag: 'z12q8_listener' },
       7: { name: 'Shadow Ascetic', ability: 'Shadow Hide: Discard 1 Hand card to dodge all attacks this round AND draw 1 card at round end.', acting: 'Use Shadow Hide and end the round taking 0 Hand or Bag losses.', tag: 'z12q7_shadow_ascetic' },
-      6: { name: 'Rose Bishop', ability: 'Flesh & Blood: Discard 1 Hand card to pull any 1 numbered card from the top 4 of the Grave directly into your Bag.', acting: 'Use Flesh & Blood and end the round holding 2+ Bag cards.', tag: 'z12q6_rose_bishop' },
+      6: { name: 'Rose Bishop', ability: 'Flesh & Blood: Discard 1 Hand card to pull any 1 numbered card from top 5 of Grave directly into your Bag (else draw 1).', acting: 'Use Flesh & Blood and end the round holding 2+ Bag cards.', tag: 'z12q6_rose_bishop' },
       5: { name: 'Shepherd', ability: 'Grazing: Pull top card of Grave into Hand, draw 1 if ≤3 Hand, and gain ±2 Ascension Math leeway this turn.', acting: 'Use Grazing and play/tuck the grazed card, ascend with leeway, or win the trick.', tag: 'z12q5_shepherd' },
-      4: { name: 'Black Knight', ability: 'Dark Substitution: Discard 1 Hand card (draw 1 if ≤3 Hand) so 1 Bag card acts as a Wildcard for Ascension math this turn.', acting: 'Use Dark Substitution and end the round holding 2+ Bag cards.', tag: 'z12q4_black_knight' },
-      3: { name: 'Trinity Templar', ability: 'Blood Ritual: Discard 1 Hand card to force EVERY opponent to discard 1 card and draw 1 card.', acting: 'Use Blood Ritual to land a discard and win the trick (or end with 3+ Hand cards).', tag: 'z12q3_trinity_templar' },
-      2: { name: 'Profane Presbyter', ability: 'Degenerate: Destroy 1 own Bag card to turn your next trick card into a Trump 10!', acting: 'Use Degenerate and win the trick.', tag: 'z12q2_profane_presbyter' },
+      4: { name: 'Black Knight', ability: 'Dark Substitution: Discard 1 Hand card (draw 1 if ≤3 Hand) to gain +2 trick value and let 1 Bag card act as a Wildcard for Ascension math this turn.', acting: 'Use Dark Substitution and end the round holding 2+ Bag cards.', tag: 'z12q4_black_knight' },
+      3: { name: 'Trinity Templar', ability: 'Blood Ritual: Discard 1 Hand card to force EVERY opponent to discard 1 card and draw 2 cards.', acting: 'Use Blood Ritual to land a discard and win the trick (or end with 3+ Hand cards).', tag: 'z12q3_trinity_templar' },
+      2: { name: 'Profane Presbyter', ability: 'Degenerate: Discard 1 Hand card to draw 1 and turn your next trick card into a Trump 10!', acting: 'Use Degenerate and win the trick.', tag: 'z12q2_profane_presbyter' },
       1: { name: 'Dark Angel', ability: 'Shadow Dominion: Discard 1 Hand card to pull a Major Arcana from Grave (or draw 2).', acting: 'Play a Major Arcana Chaos Event, or use Shadow Dominion & win the trick.', tag: 'z12q1_dark_angel' }
     }
   },

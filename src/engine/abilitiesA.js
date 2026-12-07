@@ -18,7 +18,7 @@ import {
 import { applyBagAttack, applyHandDiscard, resolveSuitAction } from './suits.js';
 import { enqueuePending, executeChaosEvent } from './chaos.js';
 
-const ALL_SUITS = ['swords', 'wands', 'pentacles', 'cups'];
+const ALL_SUITS = Object.freeze(['swords', 'wands', 'pentacles', 'cups']);
 
 function applyTrickPenaltyNow(state, target, amount, nonTrumpOnly = false) {
   if (!target) return;
@@ -1513,7 +1513,7 @@ export const ABILITIES_A = {
         const s = getCardSuit(c);
         if (counts[s] != null) counts[s]++;
       }
-      chosenSuit = ALL_SUITS.sort((a, b) => counts[b] - counts[a])[0];
+      chosenSuit = [...ALL_SUITS].sort((a, b) => counts[b] - counts[a])[0];
     }
     actor.mods.wisdomPredictSuit = chosenSuit;
     actor.mods.wisdomTargetId = target.id;

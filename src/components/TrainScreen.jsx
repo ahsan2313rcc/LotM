@@ -13,12 +13,14 @@ function MetricsChart({ trainLog }) {
   const yOf = (v) => plotB - (Math.max(0, Math.min(100, Number(v) || 0)) / 100) * plotH;
   const xOf = (i) => (n <= 1 ? (plotL + plotR) / 2 : plotL + (i / (n - 1)) * plotW);
 
-  // Green = rolling win% over the current Train-N block
+  // Green = true 50-game sliding rolling win% vs fixed opponent
   const rolling = trainLog.map(p => {
     const v = p.rollingWinPct != null ? p.rollingWinPct : p.ascentScore;
     return Number.isFinite(Number(v)) ? Number(v) : null;
   });
   const rounds = trainLog.map(p => (p.avgRounds != null ? Number(p.avgRounds) : null));
+  // Rose = CE Loss * 40 (so 2.5 -> 100, 1.0 -> 40, 0.5 -> 20 — smooth downward convergence curve!)
+  const ceScaled = trainLog.map(p => (p.ceLoss != null && Number.isFinite(Number(p.ceLoss)) ? Math.min(100, Number(p.ceLoss) * 40) : null));
 
   // Solid blue = best val %; dashed cyan = latest validation sample %
   let carryBest = null;
@@ -63,6 +65,7 @@ function MetricsChart({ trainLog }) {
   const last = trainLog[n - 1];
   const lastBest = [...trainLog].reverse().find(p => p.valWinRate != null);
   const lastSample = [...trainLog].reverse().find(p => p.valSample != null);
+  const lastCe = [...trainLog].reverse().find(p => p.ceLoss != null);
   const lastRoll = last.rollingWinPct != null ? last.rollingWinPct : last.ascentScore;
 
   return (
@@ -94,23 +97,27 @@ function MetricsChart({ trainLog }) {
       </text>
 
       {poly(rolling, '#34d399', 1.8)}
-      {poly(rounds, '#fbbf24', 1.8)}
+      {poly(ceScaled, '#f472b6', 1.8)}
+      {poly(rounds, '#fbbf24', 1.6)}
       {poly(bestValSeries, '#38bdf8', 2)}
       {poly(sampleValSeries, '#7dd3fc', 2, '6,4')}
       {valDots.map(p => (
         <circle key={`v-${p.i}`} cx={xOf(p.i)} cy={yOf(p.v)} r="3.5" fill="#7dd3fc" stroke="#0c4a6e" strokeWidth="1" />
       ))}
 
-      <text x={plotL} y={16} fill="#34d399" fontSize="11" fontWeight="700">
-        roll {lastRoll != null ? `${Number(lastRoll).toFixed(1)}%` : '—'}
+      <text x={plotL} y={16} fill="#34d399" fontSize="10.5" fontWeight="700">
+        roll50 {lastRoll != null ? `${Number(lastRoll).toFixed(0)}%` : '—'}
       </text>
-      <text x={plotL + 110} y={16} fill="#fbbf24" fontSize="11" fontWeight="700">
-        avg rds {last.avgRounds != null ? Number(last.avgRounds).toFixed(1) : '—'}
+      <text x={plotL + 84} y={16} fill="#f472b6" fontSize="10.5" fontWeight="700">
+        CE {lastCe?.ceLoss != null ? Number(lastCe.ceLoss).toFixed(2) : '—'}{lastCe?.top1Acc != null ? ` (${lastCe.top1Acc}%)` : ''}
       </text>
-      <text x={plotR - 100} y={16} textAnchor="end" fill="#38bdf8" fontSize="11" fontWeight="700">
-        best {lastBest?.valWinRate != null ? `${lastBest.valWinRate}%` : '—'}
+      <text x={plotL + 206} y={16} fill="#fbbf24" fontSize="10.5" fontWeight="700">
+        rds {last.avgRounds != null ? Number(last.avgRounds).toFixed(1) : '—'}
       </text>
-      <text x={plotR} y={16} textAnchor="end" fill="#7dd3fc" fontSize="11" fontWeight="700">
+      <text x={plotR - 72} y={16} textAnchor="end" fill="#38bdf8" fontSize="10.5" fontWeight="700">
+        champ {lastBest?.valWinRate != null ? `${lastBest.valWinRate}%` : '—'}
+      </text>
+      <text x={plotR} y={16} textAnchor="end" fill="#7dd3fc" fontSize="10.5" fontWeight="700">
         val {lastSample?.valSample != null ? `${lastSample.valSample}%` : '—'}
       </text>
     </svg>
@@ -139,6 +146,8 @@ export function TrainScreen({
   setValEveryN,
   valGamesN,
   setValGamesN,
+  valNnSearch,
+  setValNnSearch,
   stopTrainRef,
   nnBanner,
   setNnBanner,
@@ -152,8 +161,8 @@ export function TrainScreen({
   const nn = getActiveNN();
   const winPct = Math.round(((nn.championWinRate) || 0) * 100);
   const dims = TIER_DIMS[nnDifficulty] || TIER_DIMS.small;
-  const tierLabel = `${nnDifficulty} ${dims.inSize}→${dims.hidSize}→${dims.outSize}`;
-  const mem = nn.memorySize || nn.memory?.size || 0;
+  const tierLabel = `${nnDifficulty} · obs ${dims.inSize}→${dims.hidSize}→${dims.h2Size} + act ${dims.actSize}→${dims.actHidSize}`;
+  const params = nn.paramCount || nn.memorySize || 0;
   const lastLog = trainLog?.length ? trainLog[trainLog.length - 1] : null;
   const avgRdsShown = trainProgress?.avgRounds != null
     ? trainProgress.avgRounds
@@ -163,6 +172,10 @@ export function TrainScreen({
   const rollingShown = lastLog?.rollingWinPct != null
     ? lastLog.rollingWinPct
     : lastLog?.ascentScore;
+  const ceShown = trainProgress?.ceLoss != null ? trainProgress.ceLoss : (nn.lastCeLoss ?? lastLog?.ceLoss ?? null);
+  const top1Shown = trainProgress?.top1Acc != null
+    ? trainProgress.top1Acc
+    : (nn.lastTop1Acc != null ? Math.round(nn.lastTop1Acc * 100) : (lastLog?.top1Acc ?? null));
 
   return (
     <div className="min-h-screen bg-[#09080f] text-slate-100 p-4 md:p-6">
@@ -170,7 +183,7 @@ export function TrainScreen({
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-sky-500/30">
           <div>
             <div className="text-xs uppercase tracking-widest text-sky-400 font-bold">
-              Browser RL · resumes last save · unbounded state memory
+              v3 Paired-Seed Actor-Critic · Soft CE → KL-PPO · D7 Teacher &amp; NN Discovery Search
             </div>
             <h1 className="text-2xl font-serif font-bold text-amber-100">NN Train Studio</h1>
           </div>
@@ -195,10 +208,9 @@ export function TrainScreen({
         </div>
 
         <div className="rounded-xl border border-amber-500/25 bg-amber-950/20 px-3.5 py-2.5 text-xs text-amber-100/90 leading-relaxed">
-          Train always <span className="text-emerald-300">continues</span> (ep {nn.gamesTrained || 0}, mem {mem}).
-          Learning = state memory + D6 teacher + episode returns every train game.
-          Champion weights promote only from <span className="text-sky-300">fixed greedy val vs D6</span> — not from rolling train WR.
-          Only <span className="text-rose-300">Reset NN</span> wipes progress.
+          Train always <span className="text-emerald-300">continues</span> (ep {nn.gamesTrained || 0}, {params.toLocaleString()} params, <span className="text-pink-300 font-bold">{nn.trainingStage || 'S1:SoftCE+Val'}</span>).
+          Pure NN inference (zero heuristic crutch). Uses mirrored <span className="text-emerald-300">Paired-Seed deals</span>, 198-ability archetypes, multi-step Bag pipeline &amp; fog-legal card counting.
+          Select <span className="text-amber-300 font-bold">Heuristic D7</span> to train against lookahead, or enable <span className="text-sky-300 font-bold">NN Discovery Search</span> to actively find moves D6/D7 missed.
         </div>
 
         <div className="rounded-2xl border border-sky-500/30 bg-[#13111f] p-4 space-y-3">
@@ -211,9 +223,9 @@ export function TrainScreen({
                 disabled={trainRunning}
                 className="bg-slate-900 border border-violet-500/50 rounded-lg px-2 py-1.5 text-violet-200 font-bold"
               >
-                <option value="small">Small · 16→8</option>
-                <option value="medium">Medium · 40→20</option>
-                <option value="large">Large · 100→40</option>
+                <option value="small">Small · ~10K params</option>
+                <option value="medium">Medium · ~19K params</option>
+                <option value="large">Large · ~34K params</option>
               </select>
             </label>
             <div className="px-2.5 py-1.5 rounded-lg bg-violet-950/50 border border-violet-500/40 text-violet-200 font-bold">
@@ -222,8 +234,8 @@ export function TrainScreen({
             <label className="flex items-center gap-1.5">
               <span className="text-slate-400 font-semibold">Train vs:</span>
               <select value={trainDepth} onChange={e => setTrainDepth(Number(e.target.value))} disabled={trainRunning} className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-100 font-bold">
-                {[1, 2, 3, 4, 5, 6].map(d => (
-                  <option key={d} value={d}>Heuristic D{d}</option>
+                {[1, 2, 3, 4, 5, 6, 7].map(d => (
+                  <option key={d} value={d}>Heuristic D{d}{d === 7 ? ' (Lookahead)' : ''}</option>
                 ))}
               </select>
             </label>
@@ -240,8 +252,8 @@ export function TrainScreen({
                 disabled={trainRunning}
                 className="bg-slate-900 border border-sky-500/40 rounded-lg px-2 py-1.5 text-sky-100 font-bold"
               >
-                {[1, 2, 3, 4, 5, 6].map(d => (
-                  <option key={d} value={d}>Heuristic D{d}</option>
+                {[1, 2, 3, 4, 5, 6, 7].map(d => (
+                  <option key={d} value={d}>Heuristic D{d}{d === 7 ? ' (Lookahead)' : ''}</option>
                 ))}
               </select>
             </label>
@@ -267,15 +279,27 @@ export function TrainScreen({
                 disabled={trainRunning || !valEveryN}
                 className="bg-slate-900 border border-sky-500/40 rounded-lg px-2 py-1.5 text-sky-100 font-bold"
               >
-                {[20, 40, 50, 100, 200].map(n => (
+                {[20, 40, 60, 100, 200].map(n => (
                   <option key={n} value={n}>{n} games</option>
                 ))}
               </select>
             </label>
+            <label className="flex items-center gap-1.5">
+              <span className="text-slate-400 font-semibold">Val mode:</span>
+              <select
+                value={valNnSearch ? 'search' : 'policy'}
+                onChange={e => setValNnSearch?.(e.target.value === 'search')}
+                disabled={trainRunning || !valEveryN}
+                className="bg-slate-900 border border-emerald-500/40 rounded-lg px-2 py-1.5 text-emerald-200 font-bold"
+              >
+                <option value="policy">Policy Only (Fast)</option>
+                <option value="search">NN + Discovery Search</option>
+              </select>
+            </label>
             <span className="text-slate-500">
               {valEveryN > 0
-                ? `→ greedy ${valGamesN}g vs D${valOpponentDepth} every ${valEveryN} train · promote on clear gain · rolling WR is chart-only`
-                : 'Mid-train val off · learning = memory + D6 teacher each train game'}
+                ? `→ paired-seed greedy ${valGamesN}g${valNnSearch ? ' (+Search)' : ''} vs D${valOpponentDepth} every ${valEveryN} train · promotes Frozen Champion`
+                : 'Mid-train val off · Paired-Seed Soft CE → KL-PPO training'}
             </span>
           </div>
 
@@ -312,10 +336,13 @@ export function TrainScreen({
         {trainRunning && trainProgress.total > 0 && (
           <div className="rounded-xl bg-sky-950/40 border border-sky-500/40 p-3 space-y-1.5">
             <div className="flex justify-between text-xs font-bold text-sky-200 gap-2 flex-wrap">
-              <span>Training: {trainProgress.done} / {trainProgress.total} games</span>
+              <span>Training: {trainProgress.done} / {trainProgress.total} games ({trainProgress.stage || nn.trainingStage})</span>
               <span>
-                Roll/Val {trainProgress.lastValRate ?? '—'}% · avg rds {trainProgress.avgRounds ?? '—'}
-                {trainProgress.memorySize != null ? ` · mem ${trainProgress.memorySize}` : ''}
+                Roll50 {trainProgress.rollingWinPct != null ? `${Math.round(trainProgress.rollingWinPct)}%` : '—'}
+                {ceShown != null ? ` · CE ${Number(ceShown).toFixed(2)}` : ''}
+                {top1Shown != null ? ` · Top1 ${top1Shown}%` : ''}
+                {trainProgress.lastValRate != null ? ` · Val ${trainProgress.lastValRate}%` : ''}
+                {` · avg rds ${trainProgress.avgRounds ?? '—'}`}
               </span>
             </div>
             <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden">
@@ -324,19 +351,26 @@ export function TrainScreen({
           </div>
         )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
           <div className="p-3.5 rounded-xl bg-[#141220] border border-white/10">
             <div className="text-[10px] uppercase text-slate-400 font-bold">Episodes</div>
             <div className="text-2xl font-serif font-bold text-sky-300">{nn.gamesTrained || 0}</div>
           </div>
           <div className="p-3.5 rounded-xl bg-[#141220] border border-emerald-500/30">
-            <div className="text-[10px] uppercase text-slate-400 font-bold">Rolling Win %</div>
+            <div className="text-[10px] uppercase text-slate-400 font-bold">Roll50 Win %</div>
             <div className="text-2xl font-serif font-bold text-emerald-300">
               {rollingShown != null ? `${Math.round(Number(rollingShown))}%` : `${winPct}%`}
             </div>
           </div>
+          <div className="p-3.5 rounded-xl bg-[#141220] border border-pink-500/30">
+            <div className="text-[10px] uppercase text-pink-300 font-bold">CE Loss · Top1</div>
+            <div className="text-2xl font-serif font-bold text-pink-200">
+              {ceShown != null ? Number(ceShown).toFixed(2) : '—'}
+              {top1Shown != null && <span className="text-xs font-sans text-pink-300/80 ml-1">{top1Shown}%</span>}
+            </div>
+          </div>
           <div className="p-3.5 rounded-xl bg-[#141220] border border-sky-500/30">
-            <div className="text-[10px] uppercase text-sky-300 font-bold">Best Val %</div>
+            <div className="text-[10px] uppercase text-sky-300 font-bold">Frozen Champ %</div>
             <div className="text-2xl font-serif font-bold text-sky-200">{Math.round(100 * (nn.bestValRate || 0))}%</div>
           </div>
           <div className="p-3.5 rounded-xl bg-[#141220] border border-amber-500/30">
@@ -346,15 +380,15 @@ export function TrainScreen({
             </div>
           </div>
           <div className="p-3.5 rounded-xl bg-[#141220] border border-violet-500/30">
-            <div className="text-[10px] uppercase text-violet-300 font-bold">State Memory</div>
-            <div className="text-2xl font-serif font-bold text-violet-200">{mem}</div>
+            <div className="text-[10px] uppercase text-violet-300 font-bold">NN Params</div>
+            <div className="text-2xl font-serif font-bold text-violet-200">{params.toLocaleString()}</div>
           </div>
         </div>
 
         {trainLog?.length > 0 && (
           <div className="rounded-2xl border border-white/10 bg-[#13111f] p-3">
             <div className="text-[10px] uppercase tracking-wide text-slate-400 font-bold mb-2">
-              Y 0–100 · green rolling train WR · yellow avg rds · blue best val · dashed current val
+              Y 0–100 · green 50g sliding train WR (vs fixed D{trainDepth}) · pink CE loss (×40) · yellow avg rds · blue frozen champ · dashed current val
             </div>
             <MetricsChart trainLog={trainLog} />
           </div>

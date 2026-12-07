@@ -361,6 +361,7 @@ function runAfterEffect(state, afterEffect, tokens) {
     }
     case 'GRAVE_MAJOR_PICK': {
       if (!actor) break;
+      if (afterEffect.mathLeewayMin) actor.mods.mathLeeway = Math.max(actor.mods.mathLeeway || 0, afterEffect.mathLeewayMin);
       const majors = state.grave.filter(c => c.type === 'major');
       if (majors.length > 0) {
         if (actor.isHuman && majors.length > 1) {
@@ -381,6 +382,7 @@ function runAfterEffect(state, afterEffect, tokens) {
           trackGainedCards(actor, maj);
           tokens.push(`${pCode(actor.id)}: +${cardCode(maj)}g`);
         }
+        if (afterEffect.bonusDraw > 0) drawForPlayer(state, actor, afterEffect.bonusDraw, tokens);
       } else if (afterEffect.fallbackDraw > 0) {
         drawForPlayer(state, actor, afterEffect.fallbackDraw, tokens);
       }
@@ -412,9 +414,12 @@ function runAfterEffect(state, afterEffect, tokens) {
       if (!actor) break;
       for (const [k, v] of Object.entries(afterEffect.mods || {})) {
         if (k === 'trickBonusAdd') actor.mods.trickBonus = (actor.mods.trickBonus || 0) + v;
+        else if (k === 'mathLeewayMin') actor.mods.mathLeeway = Math.max(actor.mods.mathLeeway || 0, v);
         else actor.mods[k] = v;
       }
-      if (afterEffect.lowHandDraw && actor.hand.length <= afterEffect.lowHandDraw) {
+      if (afterEffect.drawCount > 0) {
+        drawForPlayer(state, actor, afterEffect.drawCount, tokens);
+      } else if (afterEffect.lowHandDraw && actor.hand.length <= afterEffect.lowHandDraw) {
         drawForPlayer(state, actor, 1, tokens);
       }
       break;
@@ -437,34 +442,39 @@ function runAfterEffect(state, afterEffect, tokens) {
     case 'LISTENER_GRAVE_PICK': {
       if (!actor) break;
       const cands = (afterEffect.candidates || []).filter(code => state.grave.some(c => cardCode(c) === code));
-      if (cands.length === 0) break;
-      if (actor.isHuman) {
-        enqueuePending(state, {
-          type: 'CHOOSE_CARD',
-          subtype: 'GRAVE_TO_HAND',
-          seat: actor.id,
-          count: 1,
-          zone: 'grave',
-          candidates: cands,
-          title: 'Listener — Choose 1 Card from Top 3 of Grave'
-        });
-      } else {
-        const picked = removeCardFromZone(state.grave, cands[0]);
-        if (picked) {
-          actor.hand.push(picked);
-          actor.mods.pulledFromGrave = true;
-          trackGainedCards(actor, picked);
-          tokens.push(`${pCode(actor.id)}: +${cardCode(picked)}g`);
+      if (cands.length > 0) {
+        if (actor.isHuman) {
+          enqueuePending(state, {
+            type: 'CHOOSE_CARD',
+            subtype: 'GRAVE_TO_HAND',
+            seat: actor.id,
+            count: 1,
+            zone: 'grave',
+            candidates: cands,
+            title: 'Listener — Choose 1 Card from Top 4 of Grave'
+          });
+        } else {
+          const picked = removeCardFromZone(state.grave, cands[0]);
+          if (picked) {
+            actor.hand.push(picked);
+            actor.mods.pulledFromGrave = true;
+            trackGainedCards(actor, picked);
+            tokens.push(`${pCode(actor.id)}: +${cardCode(picked)}g`);
+          }
         }
       }
+      if (afterEffect.bonusDraw > 0) drawForPlayer(state, actor, afterEffect.bonusDraw, tokens);
+      else if (afterEffect.lowHandDraw && actor.hand.length <= afterEffect.lowHandDraw) drawForPlayer(state, actor, 1, tokens);
       break;
     }
     case 'ROSE_BISHOP_BAG_PICK': {
       if (!actor) break;
       const maxP = actor.mods?.maxBag || 3;
-      if (actor.bag.length >= maxP) break;
-      const pool = state.grave.slice(0, 4).filter(isNumberCard);
-      if (pool.length === 0) break;
+      const pool = actor.bag.length < maxP ? state.grave.slice(0, 5).filter(isNumberCard) : [];
+      if (pool.length === 0) {
+        drawForPlayer(state, actor, 1, tokens);
+        break;
+      }
       if (actor.isHuman && pool.length > 1) {
         enqueuePending(state, {
           type: 'CHOOSE_CARD',
@@ -473,7 +483,7 @@ function runAfterEffect(state, afterEffect, tokens) {
           count: 1,
           zone: 'grave',
           candidates: pool.map(cardCode),
-          title: 'Rose Bishop — Choose 1 Numbered Card from Top 4 of Grave into Bag'
+          title: 'Rose Bishop — Choose 1 Numbered Card from Top 5 of Grave into Bag'
         });
       } else {
         const pick = pool.find(c => c.rank === actor.seq || c.rank === 10 || c.rank <= actor.seq) || pool[0];
@@ -490,7 +500,7 @@ function runAfterEffect(state, afterEffect, tokens) {
         const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: o.isHuman, autoResolveInterrupts: true, tokens });
         if (res.needsChoice) enqueuePending(state, res.needsChoice);
       }
-      drawForPlayer(state, actor, 1, tokens);
+      drawForPlayer(state, actor, afterEffect.drawCount || 2, tokens);
       break;
     }
     case 'PUPPET_RESOLVE': {

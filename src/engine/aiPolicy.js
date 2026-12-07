@@ -19,6 +19,7 @@ import { createInitialState, stateToNetlist, getActiveOpponents } from './state.
 import { wouldTrickWinDigest } from './acting.js';
 import { getLegalCommands } from './protocol.js';
 import { step } from './engine.js';
+import { searchHeuristicD7, searchNNDiscovery } from './lookaheadSearch.js';
 
 /**
  * Pure deterministic pseudo-random [0, 1) derived from current state + salt.
@@ -31,28 +32,37 @@ function detUnit(state, seat, salt = 0) {
   return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
 }
 
+export function isNNSearchBrain(brainId) {
+  return !!(brainId && typeof brainId === 'string' && brainId.endsWith('_search'));
+}
+
 export function formatBrainLabel(brainId) {
   if (!brainId) return 'Heuristic D6';
+  if (brainId === 'nn_small_search') return 'NN Small + Search';
+  if (brainId === 'nn_medium_search') return 'NN Medium + Search';
+  if (brainId === 'nn_large_search') return 'NN Large + Search';
   if (brainId === 'nn_small' || brainId === 'nn_easy') return 'NN Small';
   if (brainId === 'nn_medium' || brainId === 'nn_tabula') return 'NN Medium';
   if (brainId === 'nn_large' || brainId === 'nn_hard' || brainId === 'nn_ascent') return 'NN Large';
+  if (brainId === 'heuristic_7') return 'Heuristic D7 (Lookahead)';
   if (brainId.startsWith('heuristic_')) return `Heuristic D${brainId.split('_')[1] || 5}`;
   return String(brainId);
 }
 
 function getBrainDepth(brainId) {
   if (!brainId) return 6;
-  if (brainId.startsWith('heuristic_')) return Math.max(1, Math.min(6, Number(brainId.split('_')[1]) || 5));
-  return 6; // All NN tiers use Grandmaster D6 as their netlist teacher prior
+  if (brainId.startsWith('heuristic_')) return Math.max(1, Math.min(7, Number(brainId.split('_')[1]) || 5));
+  return 6; // Default netlist teacher prior (overridden to 7 when teacherDepth=7)
 }
 
 function getNNForBrain(brainId, nnBank) {
   if (!nnBank || !brainId) return null;
-  if (brainId === 'nn_ref') return nnBank.refNN || nnBank.nn || null;
-  if (brainId === 'nn_small' || brainId === 'nn_easy') return nnBank.nnSmall || nnBank.nnEasy || nnBank.nn || null;
-  if (brainId === 'nn_medium' || brainId === 'nn_tabula') return nnBank.nnMedium || nnBank.nnTabula || nnBank.nn || null;
-  if (brainId === 'nn_large' || brainId === 'nn_hard' || brainId === 'nn_ascent') return nnBank.nnLarge || nnBank.nnHard || nnBank.nnAscent || nnBank.nn || null;
-  if (brainId === 'nn') return nnBank.nn || nnBank.nnLarge || nnBank.nnMedium || nnBank.nnSmall || null;
+  const base = brainId.endsWith('_search') ? brainId.slice(0, -7) : brainId;
+  if (base === 'nn_ref') return nnBank.refNN || nnBank.nn || null;
+  if (base === 'nn_small' || base === 'nn_easy') return nnBank.nnSmall || nnBank.nnEasy || nnBank.nn || null;
+  if (base === 'nn_medium' || base === 'nn_tabula') return nnBank.nnMedium || nnBank.nnTabula || nnBank.nn || null;
+  if (base === 'nn_large' || base === 'nn_hard' || base === 'nn_ascent') return nnBank.nnLarge || nnBank.nnHard || nnBank.nnAscent || nnBank.nn || null;
+  if (base === 'nn') return nnBank.nn || nnBank.nnLarge || nnBank.nnMedium || nnBank.nnSmall || null;
   return null;
 }
 
@@ -368,13 +378,48 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
     };
   }
 
+  // Pure zero-crutch NN path: during play/eval/Simulator/RR (or pure RL self-play without teacher),
+  // score legal netlist commands directly via the NN WITHOUT computing D6/D7 heuristic scores!
+  const useNNSearch = !opts._inSearch && !opts.training && (!!opts.nnSearch || isNNSearchBrain(brainId));
+  if (hasNativeNetlistNN && (!opts.training || !opts.learnFromHeuristic)) {
+    const nnRes = useNNSearch
+      ? searchNNDiscovery(state, seat, nn, legal.commands, {
+          evalLive: !!opts.evalLive,
+          handLimitMode: state.handLimitMode || '10-7',
+          maxCandidates: opts.searchCandidates || 5,
+          determinizations: opts.searchDets || 3,
+          maxPlies: opts.searchPlies || 9
+        })
+      : nn.selectNetlistCommand(state, seat, legal.commands, null, {
+          training: !!opts.training,
+          evalLive: !!opts.evalLive,
+          exploreRate: opts.exploreRate || 0,
+          trajectory: opts.trajectory || null,
+          handLimitMode: state.handLimitMode || '10-7',
+          rng: opts.rng || null
+        });
+    if (nnRes?.chosenOpt) {
+      return {
+        cmd: nnRes.chosenOpt.cmd,
+        chosenOption: nnRes.chosenOpt,
+        scoredOptions: (nnRes.scoredOptions || legal.commands).slice(0, 16),
+        totalOptions: legal.commands.length,
+        discoveredNovel: !!nnRes.discoveredNovel,
+        seat,
+        phase: state.phase,
+        pendingType: legal.pendingType,
+        brainLabel
+      };
+    }
+  }
+
   const topLeader = leaderSeat(state, seat);
   const opps = getActiveOpponents(state, seat);
   const nextSeq = Math.max(1, pl.seq - 1);
   const maxP = pl.mods?.maxBag || 3;
 
   // Legacy card-only NN fallback (CardIdNeuralNet / TabulaNet / LotmNeuralNet);
-  // Native BrowserRLNet uses nn.selectNetlistCommand() across ALL phases at the end of scoring!
+  // Native BrowserRLNet with teacher uses nn.selectNetlistCommand() after computing teacherOpt!
   let nnPreferredCode = null;
   if (nn && !hasNativeNetlistNN && typeof nn.selectCard === 'function' && !legal.pendingType) {
     try {
@@ -1073,18 +1118,61 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
   });
 
   scored.sort((a, b) => b.score - a.score);
+
+  // Heuristic D7 Lookahead: determinized end-of-round search via the exact Unified Netlist Engine!
+  // Used for heuristic_7 play AND as the upgraded teacher base when training NN with teacherDepth >= 7!
+  const wantD7Teacher = hasNativeNetlistNN && opts.training && opts.learnFromHeuristic && (opts.teacherDepth || 6) >= 7;
+  const wantD7Play = !hasNativeNetlistNN && depth >= 7;
+  if (!opts._inSearch && (wantD7Play || wantD7Teacher) && scored.length >= 2) {
+    const d7Res = searchHeuristicD7(state, seat, scored, chooseNetlistAICommand, {
+      maxCandidates: wantD7Teacher ? 3 : 4,
+      determinizations: wantD7Teacher ? 2 : 3,
+      maxPlies: wantD7Teacher ? 8 : 10
+    });
+    if (d7Res?.scored?.length) {
+      if (wantD7Teacher) {
+        // Only override D6 teacher label when D7 lookahead proves a clear >=12pt tactical edge
+        // (avoids injecting 2-det Monte Carlo noise into Stage 1 distillation!)
+        const d6TopCmd = scored[0]?.cmd;
+        const d6TopEntry = d7Res.scored.find(o => o.cmd === d6TopCmd);
+        const bestD7 = d7Res.scored[0];
+        const edge = (bestD7?.searchVal ?? 0) - (d6TopEntry?.searchVal ?? 0);
+        if (bestD7 && bestD7.cmd !== d6TopCmd && edge >= 12) {
+          const hitIdx = scored.findIndex(o => o.cmd === bestD7.cmd);
+          if (hitIdx >= 0) {
+            scored[hitIdx] = { ...scored[hitIdx], score: Number(((scored[0]?.score ?? 0) + Math.min(30, edge)).toFixed(2)) };
+            scored.sort((a, b) => b.score - a.score);
+          }
+        }
+      } else {
+        // Pure D7 play: use full D7 lookahead ranking
+        const bestSearchVal = d7Res.scored[0]?.searchVal ?? 0;
+        const topD6Base = Math.max(...d7Res.scored.map(o => o.d6Score ?? o.score ?? 0));
+        const searchedMap = new Map(d7Res.scored.map(o => [
+          o.cmd,
+          { ...o, score: Number((topD6Base + ((o.searchVal ?? bestSearchVal) - bestSearchVal) * 2.2).toFixed(2)) }
+        ]));
+        for (let i = 0; i < scored.length; i++) {
+          const hit = searchedMap.get(scored[i].cmd);
+          if (hit) scored[i] = hit;
+        }
+        scored.sort((a, b) => b.score - a.score);
+      }
+    }
+  }
+
   const teacherOpt = scored[0];
   let chosen = teacherOpt;
   let finalScored = scored;
 
-  // Native Unified Netlist NN decision (all phases: BAG, DRAFT, TRICK, Ability, Chaos, REWARD, ASCEND, TRIM, INTERRUPT)
+  // Native Unified Netlist NN decision (with D6 or D7 teacher label during Stage 1/2 training)
   if (hasNativeNetlistNN) {
     try {
       const nnRes = nn.selectNetlistCommand(state, seat, scored, teacherOpt, {
         training: !!opts.training,
+        evalLive: !!opts.evalLive,
         exploreRate: opts.exploreRate || 0,
         trajectory: opts.trajectory || null,
-        teacherTrajectory: opts.teacherTrajectory || null,
         handLimitMode: state.handLimitMode || '10-7',
         rng: opts.rng || null
       });
@@ -1128,9 +1216,13 @@ export function runUnifiedSimGame({
   maxSteps = 1600,
   initialDealerIdx = null,
   training = false,
+  evalLive = false,
   learnFromHeuristic = false,
   exploreRate = null,
-  trainSeat = null
+  trainSeat = null,
+  deferTrain = false,
+  teacherDepth = 6,
+  nnSearch = false
 } = {}) {
   const effNNBank = nnBank ? (nn ? { nn, ...nnBank } : nnBank) : (nn ? { nn } : null);
 
@@ -1157,7 +1249,7 @@ export function runUnifiedSimGame({
   const initialSnapshot = stateToNetlist(state);
   const commands = [];
 
-  // Per-seat RL training trackers (trajectories + dense Ascension rewards)
+  // Per-seat RL training trackers (trajectories + per-step dense GAE rewards)
   const learners = [];
   if (training && effNNBank) {
     for (let i = 0; i < playerCount; i++) {
@@ -1169,9 +1261,7 @@ export function runUnifiedSimGame({
           seat: i,
           nn: seatNN,
           trajectory: [],
-          teacherTrajectory: learnFromHeuristic ? [] : null,
-          denseReward: 0,
-          ascendReward: seatNN.ascendReward || 0.08
+          ascendReward: seatNN.ascendReward || 0.20
         });
       }
     }
@@ -1234,16 +1324,22 @@ export function runUnifiedSimGame({
     const learner = learnerBySeat.get(actingSeat) || null;
     const aiOpts = learner ? {
       training: true,
-      exploreRate: exploreRate != null ? exploreRate : (learner.nn.epsilon ?? 0.12),
+      evalLive: true,
+      learnFromHeuristic: !!learnFromHeuristic,
+      teacherDepth,
+      exploreRate: exploreRate != null ? exploreRate : (learner.nn.epsilon ?? 0.08),
       trajectory: learner.trajectory,
-      teacherTrajectory: learner.teacherTrajectory,
       rng: () => detUnit(state, actingSeat, steps + 997)
-    } : {};
+    } : {
+      evalLive: !!evalLive,
+      nnSearch: !!nnSearch
+    };
     const decision = chooseNetlistAICommand(state, brainId, effNNBank, aiOpts);
     if (!decision.cmd) break;
 
     const prevPhase = state.phase;
     const prevSeqs = learners.length > 0 ? state.players.map(pl => pl.seq) : null;
+    const prevActing = learners.length > 0 ? state.players.map(pl => !!pl.actingDone) : null;
     const cmd = decision.cmd;
 
     // Scrape command-level telemetry before executing
@@ -1289,13 +1385,23 @@ export function runUnifiedSimGame({
     state = res.state;
     steps++;
 
-    // Dense Ascension reward shaping for RL learners
+    // Per-step dense reward shaping attached directly to each learner's most recent transition (for exact GAE credit!)
     if (prevSeqs) {
+      const addStepReward = (l, r) => {
+        if (r === 0 || !l.trajectory.length) return;
+        l.trajectory[l.trajectory.length - 1].reward += r;
+      };
       for (const l of learners) {
         for (let i = 0; i < state.players.length; i++) {
           const delta = prevSeqs[i] - state.players[i].seq;
           if (delta > 0) {
-            l.denseReward += (i === l.seat ? 1 : -1) * l.ascendReward * delta;
+            const isSelf = i === l.seat;
+            const bonus = isSelf ? l.ascendReward * delta : -0.16 * delta;
+            addStepReward(l, bonus);
+          }
+          // Reward achieving tactical Digestion on current Sequence
+          if (i === l.seat && !prevActing[i] && state.players[i].actingDone && delta === 0) {
+            addStepReward(l, 0.06);
           }
         }
       }
@@ -1309,17 +1415,36 @@ export function runUnifiedSimGame({
         if (m) {
           const sid = Number(m[1]) - 1;
           if (pStats[sid]) pStats[sid].lostTurns++;
+          for (const l of learners) {
+            if (l.trajectory.length) {
+              l.trajectory[l.trajectory.length - 1].reward += (sid === l.seat ? -0.12 : 0.08);
+            }
+          }
         }
       }
       if (/^T\d+&\s*#(\d+):/.test(line)) {
         const m = line.match(/^T\d+&\s*#(\d+):/);
         const sid = Number(m[1]) - 1;
         if (pStats[sid]) pStats[sid].tricksWon++;
+        for (const l of learners) {
+          if (l.trajectory.length) {
+            l.trajectory[l.trajectory.length - 1].reward += (sid === l.seat ? 0.04 : -0.03);
+          }
+        }
       }
       if (/^#\d+:\s*@q\d+\*/.test(line)) {
         undigestedAscends++;
       } else if (/^#\d+:\s*@q\d+/.test(line)) {
         digestedAscends++;
+        const m = line.match(/^#(\d+):/);
+        if (m) {
+          const sid = Number(m[1]) - 1;
+          for (const l of learners) {
+            if (sid === l.seat && l.trajectory.length) {
+              l.trajectory[l.trajectory.length - 1].reward += 0.06; // bonus for clean digested ascension
+            }
+          }
+        }
       }
     }
   }
@@ -1341,20 +1466,21 @@ export function runUnifiedSimGame({
 
   const finalRounds = Math.min(state.round, maxRounds);
 
-  // Train RL learner(s) on their full Netlist episode trajectory + dense Ascension rewards!
+  // Train RL learner(s) via GAE + Masked PPO (or return trajectories for Paired-Seed Advantage RL when deferTrain=true!)
+  const learnerEpisodes = [];
   if (training && learners.length > 0) {
     for (const l of learners) {
       const won = !isDraw && winnerId === l.seat;
       const lost = !isDraw && winnerId != null && winnerId !== l.seat;
-      const speedBonus = won && wonBySeq0 ? Math.max(0, (1 - finalRounds / Math.max(20, maxRounds)) * 0.25) : 0;
-      const terminalReward = won ? (1.0 + speedBonus) : lost ? -1.0 : 0.0;
-      const totalReward = Math.max(-1.8, Math.min(1.8, terminalReward + l.denseReward));
-      try {
-        l.nn.trainEpisode(l.trajectory, totalReward);
-        if (learnFromHeuristic && l.teacherTrajectory?.length && typeof l.nn.imitateTrajectory === 'function') {
-          l.nn.imitateTrajectory(l.teacherTrajectory, 0.25);
-        }
-      } catch (_) { /* ignore malformed custom net */ }
+      const speedBonus = won && wonBySeq0 ? Math.max(0, (1 - finalRounds / Math.max(20, maxRounds)) * 0.30) : 0;
+      const terminalReward = won ? (1.25 + speedBonus) : lost ? -1.25 : 0.0;
+      if (deferTrain) {
+        learnerEpisodes.push({ seat: l.seat, nn: l.nn, trajectory: l.trajectory, terminalReward });
+      } else {
+        try {
+          l.nn.trainEpisode(l.trajectory, terminalReward, { learnFromHeuristic: !!learnFromHeuristic });
+        } catch (_) { /* ignore malformed custom net */ }
+      }
     }
   }
 
@@ -1374,6 +1500,7 @@ export function runUnifiedSimGame({
     wonBySeq0,
     comebackWin,
     rounds: finalRounds,
+    learnerEpisodes: deferTrain ? learnerEpisodes : undefined,
     steps,
     digestedAscends,
     undigestedAscends,

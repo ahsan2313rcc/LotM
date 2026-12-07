@@ -241,9 +241,9 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z12q7_shadow_ascetic: () => dH0 === -1 && !!a0.mods.handImmune && !!a0.mods.bagImmune && !!a0.mods.shadowAsceticEndDraw,
     z12q6_rose_bishop: () => dH0 === -1 && dP0 === 1 && net.includes('+/'),
     z12q5_shepherd: () => dH0 === 1 && dG === -1 && a0.mods.mathLeeway === 2, // pulls from GRAVE, not deck!
-    z12q4_black_knight: () => dH0 === -1 && !!a0.mods.darkSubBonus,
-    z12q3_trinity_templar: () => dH0 === 0 && dH1 === -1 && dH2 === -1, // -1 self-discard, +1 draw, rivals -1 each
-    z12q2_profane_presbyter: () => dP0 === -1 && !!a0.mods.degenerateTen,
+    z12q4_black_knight: () => dH0 === -1 && !!a0.mods.darkSubBonus && (a0.mods.trickBonus || 0) >= 2,
+    z12q3_trinity_templar: () => dH0 === 1 && dH1 === -1 && dH2 === -1, // -1 self-discard, +2 draw, rivals -1 each
+    z12q2_profane_presbyter: () => dH0 === 0 && dP0 === 0 && !!a0.mods.degenerateTen,
     z12q1_dark_angel: () => dH0 === 0 && a0.hand.some(c => cardCode(c) === 'X14'),
 
     // Pathway 13: Death
