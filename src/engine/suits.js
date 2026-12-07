@@ -145,6 +145,7 @@ export function applyBagAttack(state, {
   }
 
   let hits = 0;
+  let triggeredPageTrap = false;
   const destroyedCards = [];
   for (let i = 0; i < count; i++) {
     // Secrets Sorcerer (P1S4) exiled Bag cards & Clown (P0S8) protected Bag card are shielded
@@ -154,6 +155,7 @@ export function applyBagAttack(state, {
     if (!ignoreTraps && isCardPageTrap(target, picked)) {
       face_page(state, { defender: target, attacker: actor, trapCard: picked, tokens });
       target.mods.triggeredPageTrap = true;
+      triggeredPageTrap = true;
       evaluatePlayerActing(state, target, 'BLOCK', {}, tokens);
       continue;
     }
@@ -170,7 +172,7 @@ export function applyBagAttack(state, {
       actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + hits;
     }
   }
-  return { hits, blocked: false, destroyedCards };
+  return { hits, blocked: false, triggeredPageTrap, destroyedCards };
 }
 
 /**

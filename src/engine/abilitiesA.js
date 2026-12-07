@@ -57,7 +57,6 @@ function selfDiscardHelper(state, actor, count, interactive, tokens, reason, aft
     dropped.push(c);
   }
   if (dropped.length > 0) {
-    actor.lostCardThisRound = true;
     actor.mods.selfDiscarded = true;
     tokens.push(`${pCode(actor.id)}: ${dropped.map(c => '-' + cardCode(c)).join(',')}`);
   }

@@ -6,8 +6,9 @@ import { PATHWAYS, ROMAN, TARGETED_ABILITY_TAGS, SUITS, SUIT_META, getCardSuit }
 import { buildMajorCard, cardCode, cardShortName, isNumberCard, isFaceCard } from '../utils/cards.js';
 import { instantCastCode, pCode, fogNetlistAction, boardState } from '../utils/netlist.js';
 import { findValidAscensionSubset, checkAscensionMath, getHandLimit, evaluateTrickWinner } from '../utils/rules.js';
-import { runUnifiedScreening } from '../engine/screening.js';
-import { stateToNetlist } from '../engine/state.js';
+import { runUnifiedScreening, testActingCondition } from '../engine/screening.js';
+import { stateToNetlist, cloneState } from '../engine/state.js';
+import { evaluatePlayerActing, evaluateEndOfRoundActing } from '../engine/acting.js';
 import { getLegalCommands } from '../engine/protocol.js';
 import { SuitIcon } from './SuitIcon.jsx';
 import { TarotCard } from './TarotCard.jsx';
@@ -52,6 +53,7 @@ export function LabScreen({
     const [cmdInput, setCmdInput] = useState('');
     const [netlistCopied, setNetlistCopied] = useState(false);
     const [logViewMode, setLogViewMode] = useState('both');
+    const [labActingResult, setLabActingResult] = useState(null);
     const lp = PATHWAYS[labPathwayId];
     const lSeq = lp.seqs[labSeq];
     const labHuman = labState.players[0];
@@ -79,7 +81,45 @@ export function LabScreen({
     const applyLabPathwayChange = (newPId, newSeq) => {
       setLabPathwayId(newPId);
       setLabSeq(newSeq);
+      setLabActingResult(null);
       setLabState(buildLabSandbox(newPId, newSeq));
+    };
+
+    const runLabActingTest = (pid = labPathwayId, seq = labSeq) => {
+      const res = testActingCondition(pid, seq);
+      setLabActingResult(res);
+      setLabState(prev => ({
+        ...prev,
+        players: prev.players.map((p, i) => i === 0 && pid === labPathwayId && seq === labSeq
+          ? { ...p, actingDone: res.ok ? true : p.actingDone }
+          : p),
+        logs: addLog(
+          prev.logs,
+          res.ok
+            ? `ACTING CHECK PASS (${res.name}): ${res.digestReason} | Steps: ${res.steps.join(' → ')}`
+            : `ACTING CHECK FAIL (${res.name}): ${res.error}`,
+          res.ok ? 'emerald' : 'danger',
+          res.netlist
+        )
+      }));
+    };
+
+    const runLabEvalEndRoundActing = () => {
+      setLabState(prev => {
+        const cloned = cloneState(prev);
+        const tokens = [];
+        const wasDone = !!cloned.players[0].actingDone;
+        evaluateEndOfRoundActing(cloned, tokens);
+        const nowDone = !!cloned.players[0].actingDone;
+        const msg = nowDone
+          ? (wasDone ? `Already Digested Seq ${cloned.players[0].seq} ✓` : `END-OF-ROUND ACTING DIGESTED Seq ${cloned.players[0].seq}! (${tokens.join(', ') || 'Condition Met ✓'})`)
+          : `End-of-Round Acting Check: Not yet digested for Seq ${cloned.players[0].seq} (${PATHWAYS[cloned.players[0].pathwayId]?.seqs[cloned.players[0].seq]?.acting})`;
+        return {
+          ...prev,
+          players: cloned.players,
+          logs: addLog(prev.logs, msg, nowDone ? 'emerald' : 'muted', tokens.length > 0 ? `E${prev.round}: ${tokens.join(', ')}` : undefined)
+        };
+      });
     };
 
     const runLabAbility = () => {
@@ -128,10 +168,18 @@ export function LabScreen({
           const h = prev.players[0];
           const maxP = h.mods.maxBag || 3;
           if (h.bag.length >= maxP) return { ...prev, logs: addLog(prev.logs, `Bag is full (${maxP}/${maxP}) — advance to Draft!`, 'danger') };
+          const cloned = cloneState(prev);
+          const p0 = cloned.players[0];
+          p0.hand = p0.hand.filter(c => c.uid !== card.uid);
+          p0.bag.push(card);
+          p0.mods.tuckedThisRound = (p0.mods.tuckedThisRound || 0) + 1;
+          const tuckToks = [];
+          evaluatePlayerActing(cloned, p0, 'BAG_TUCK', { card }, tuckToks);
+          const suf = tuckToks.length > 0 ? ` (${tuckToks.join(', ')})` : '';
           return {
             ...prev,
-            players: prev.players.map((p, i) => i === 0 ? { ...p, hand: p.hand.filter(c => c.uid !== card.uid), bag: [...p.bag, card] } : p),
-            logs: addLog(prev.logs, `You tucked ${cardShortName(card)} into your Bag (${h.bag.length + 1}/${maxP}).`, 'info', `#1: +/${cardCode(card)}`)
+            players: cloned.players,
+            logs: addLog(prev.logs, `You tucked ${cardShortName(card)} into your Bag (${p0.bag.length}/${maxP}).${tuckToks.length > 0 ? ' DIGESTED ✓!' : ''}`, tuckToks.length > 0 ? 'emerald' : 'info', `#1: +/${cardCode(card)}${suf}`)
           };
         });
         return;
@@ -244,7 +292,7 @@ export function LabScreen({
                 }));
                 setLabAudit({
                   rows,
-                  registry: { abilityCount: 198, chaosCount: 22, suitCount: 4, faceCount: 4 },
+                  registry: { abilityCount: 198, chaosCount: 22, actingCount: 198, suitCount: 4, faceCount: 4 },
                   total: res.summary.totalTests,
                   livePass: res.summary.totalPassed,
                   headlessPass: res.summary.totalPassed,
@@ -254,7 +302,7 @@ export function LabScreen({
               }}
               className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow-lg shadow-emerald-500/20"
             >
-              <Check className="w-3.5 h-3.5" /> Screen All 233 (Unified Engine)
+              <Check className="w-3.5 h-3.5" /> Screen All 433 (Abilities · Chaos · Acting)
             </button>
             <button
               onClick={() => setShowNetlistConsole(v => !v)}
@@ -262,7 +310,7 @@ export function LabScreen({
             >
               <Terminal className="w-3.5 h-3.5" /> Netlist Console
             </button>
-            <button onClick={() => setLabState(buildLabSandbox(labPathwayId, labSeq))} className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1">
+            <button onClick={() => { setLabActingResult(null); setLabState(buildLabSandbox(labPathwayId, labSeq)); }} className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1">
               <RotateCcw className="w-3.5 h-3.5" /> Reset Board
             </button>
             <button onClick={() => setScreen(hasActiveGame ? 'playing' : 'setup')} className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold">
@@ -330,18 +378,18 @@ export function LabScreen({
                   <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-[11px] font-bold text-emerald-300">Passed: {labAudit.parityPass}/{labAudit.total}</span>
                   {labAudit.registry && (
                     <span className="px-2 py-0.5 rounded bg-indigo-950/80 border border-indigo-500/40 text-[11px] font-mono text-indigo-200">
-                      Tags: {labAudit.registry.abilityCount} ab • {labAudit.registry.chaosCount} ch • {labAudit.registry.suitCount} suits • {labAudit.registry.faceCount} faces
+                      {labAudit.registry.abilityCount} ab • {labAudit.registry.chaosCount} ch • {labAudit.registry.actingCount || 198} act • {labAudit.registry.suitCount} suits • {labAudit.registry.faceCount} faces
                     </span>
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {[['all', 'All'], ['ability', '198 Abilities'], ['chaos', '22 Chaos'], ['core', 'Suits / Faces / Core'], ['fail', 'Issues Only']].map(([k, lbl]) => (
+                  {[['all', 'All'], ['ability', '198 Abilities'], ['chaos', '22 Chaos'], ['acting', '198 Acting'], ['core', 'Suits / Faces / Core'], ['fail', 'Issues Only']].map(([k, lbl]) => (
                     <button key={k} onClick={() => setLabAuditTab(k)} className={`px-2 py-1 rounded text-[11px] font-bold ${labAuditTab === k ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{lbl}</button>
                   ))}
                   <input
                     value={labAuditSearch}
                     onChange={e => setLabAuditSearch(e.target.value)}
-                    placeholder="Filter tag/ability/rule..."
+                    placeholder="Filter tag/ability/acting..."
                     className="bg-slate-900 border border-white/15 rounded px-2 py-1 text-[11px] text-slate-200 w-40 outline-none focus:border-amber-400"
                   />
                   <button onClick={() => setLabAudit(null)} className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300">Close</button>
@@ -352,10 +400,10 @@ export function LabScreen({
                   <thead className="sticky top-0 bg-slate-900 text-slate-300 uppercase text-[10px] border-b border-white/10">
                     <tr>
                       <th className="p-2">Tag</th>
-                      <th className="p-2">Item / Ability</th>
+                      <th className="p-2">Item / Ability / Acting</th>
                       <th className="p-2">Written Rule</th>
-                      <th className="p-2">Command</th>
-                      <th className="p-2">Netlist Output</th>
+                      <th className="p-2">Command(s)</th>
+                      <th className="p-2">Netlist / Digest Output</th>
                       <th className="p-2 text-center">Status</th>
                       <th className="p-2 text-center">Try</th>
                     </tr>
@@ -369,7 +417,7 @@ export function LabScreen({
                           <td className="p-2 font-mono text-[10px] text-indigo-300 whitespace-nowrap">{r.tag}</td>
                           <td className="p-2 font-bold text-amber-200 whitespace-nowrap">{r.name}</td>
                           <td className="p-2 text-slate-300 max-w-xs">{r.rule}</td>
-                          <td className="p-2 font-mono text-[10px] text-sky-300 whitespace-nowrap">{r.cmd}</td>
+                          <td className="p-2 font-mono text-[10px] text-sky-300 max-w-[180px] truncate" title={r.cmd}>{r.cmd}</td>
                           <td className="p-2 text-slate-400 font-mono text-[10px] max-w-xs truncate" title={r.liveNote}>{r.liveNote}</td>
                           <td className="p-2 text-center font-bold">{r.parity ? <span className="text-emerald-400">PASS</span> : <span className="text-rose-400">FAIL</span>}</td>
                           <td className="p-2 text-center">
@@ -378,6 +426,10 @@ export function LabScreen({
                                 onClick={() => {
                                   if (r.loadCfg.type === 'ability') {
                                     applyLabPathwayChange(r.loadCfg.pid, r.loadCfg.seq);
+                                  } else if (r.loadCfg.type === 'acting') {
+                                    applyLabPathwayChange(r.loadCfg.pid, r.loadCfg.seq);
+                                    const aRes = testActingCondition(r.loadCfg.pid, r.loadCfg.seq);
+                                    setLabActingResult(aRes);
                                   } else if (r.loadCfg.type === 'chaos') {
                                     setLabState(prev => {
                                       const maj = { uid: `lab_m_${r.loadCfg.cid}_${Date.now()}`, type: 'major', majorId: r.loadCfg.cid, roman: ROMAN[r.loadCfg.cid], name: PATHWAYS[r.loadCfg.cid].arcana };
@@ -548,15 +600,86 @@ export function LabScreen({
                   <div className="text-xs text-emerald-400">
                     <span className="font-semibold">Acting:</span> {lSeq.acting}
                   </div>
+                  {/* Live Acting Condition Telemetry Strip */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] font-mono">
+                    <span className={`px-1.5 py-0.5 rounded border ${(labHuman.abilityUsed || labHuman.mods?.usedAbil) ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300' : 'bg-slate-900 border-white/10 text-slate-400'}`}>
+                      Abil:{(labHuman.abilityUsed || labHuman.mods?.usedAbil) ? '✓' : '✗'}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded border ${labHuman.mods?.wonTrick ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300' : 'bg-slate-900 border-white/10 text-slate-400'}`}>
+                      WonTrick:{labHuman.mods?.wonTrick ? '✓' : '✗'}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded border ${(labHuman.mods?.landedBagHit || 0) > 0 ? 'bg-amber-950/60 border-amber-500/40 text-amber-300' : 'bg-slate-900 border-white/10 text-slate-400'}`}>
+                      BagHit:{labHuman.mods?.landedBagHit || 0}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded border ${(labHuman.mods?.landedHandHit || 0) > 0 ? 'bg-amber-950/60 border-amber-500/40 text-amber-300' : 'bg-slate-900 border-white/10 text-slate-400'}`}>
+                      HandHit:{labHuman.mods?.landedHandHit || 0}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded border ${labHuman.bagLostThisRound ? 'bg-rose-950/60 border-rose-500/40 text-rose-300' : 'bg-slate-900 border-white/10 text-slate-400'}`}>
+                      BagLost:{labHuman.bagLostThisRound ? 'YES' : '0'}
+                    </span>
+                    <span className={`px-1.5 py-0.5 rounded border ${labHuman.lostCardThisRound ? 'bg-rose-950/60 border-rose-500/40 text-rose-300' : 'bg-slate-900 border-white/10 text-slate-400'}`}>
+                      HandLost:{labHuman.lostCardThisRound ? 'YES' : '0'}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded border bg-slate-900 border-white/10 text-slate-300">
+                      Tuck:{labHuman.mods?.tuckedThisRound || 0} · Suits:{labHuman.mods?.suitActions || 0}
+                    </span>
+                    {labHuman.mods?.playedChaos && (
+                      <span className="px-1.5 py-0.5 rounded border bg-violet-950/60 border-violet-500/40 text-violet-300">Chaos:✓</span>
+                    )}
+                    {labHuman.mods?.gainedCodes?.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded border bg-sky-950/60 border-sky-500/40 text-sky-300">
+                        Gained:{labHuman.mods.gainedCodes.join(',')}{labHuman.mods?.usedGainedCard ? ' (Used ✓)' : ''}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                <button
-                  onClick={runLabAbility}
-                  className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-lg shadow-amber-500/20"
-                >
-                  <Zap className="w-4 h-4" /> Activate {lSeq.name}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    onClick={runLabAbility}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
+                  >
+                    <Zap className="w-4 h-4" /> Activate {lSeq.name}
+                  </button>
+                  <button
+                    onClick={() => runLabActingTest(labPathwayId, labSeq)}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-500/20"
+                    title="Run automated Unified Engine Acting Condition verification for this Pathway & Sequence"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Test Acting Check
+                  </button>
+                  <button
+                    onClick={runLabEvalEndRoundActing}
+                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-emerald-500/35 text-emerald-200 font-bold text-xs flex items-center gap-1"
+                    title="Evaluate End-of-Round Acting Condition right now against the live Demo Board state"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Eval End-of-Round
+                  </button>
+                </div>
               </div>
+
+              {labActingResult && (
+                <div className={`rounded-xl px-3 py-2 border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  labActingResult.ok
+                    ? 'bg-emerald-950/45 border-emerald-500/40 text-emerald-200'
+                    : 'bg-rose-950/45 border-rose-500/40 text-rose-200'
+                }`}>
+                  <div className="space-y-0.5">
+                    <div className="font-bold">
+                      {labActingResult.ok ? '✓ ACTING CHECK PASSED' : '✗ ACTING CHECK FAILED'} — {labActingResult.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-300">
+                      Steps: {labActingResult.steps.join(' → ')}
+                    </div>
+                    <div className="font-mono text-[10px] text-emerald-300/90 break-all">
+                      {labActingResult.ok ? (labActingResult.digestReason || labActingResult.netlist) : labActingResult.error}
+                    </div>
+                  </div>
+                  <button onClick={() => setLabActingResult(null)} className="text-slate-400 hover:text-white p-1">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
 
               <div className="flex flex-col md:flex-row gap-4">
                 {/* Visual Bag */}

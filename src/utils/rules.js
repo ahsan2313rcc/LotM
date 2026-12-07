@@ -79,7 +79,7 @@ function evaluateTrickWinner(plays, trumpCard, roundMods = {}) {
     for (const p of plays) {
       const blockedByPaladin = roundMods.paladinLockOwner != null && p.playerId !== roundMods.paladinLockOwner;
       if (blockedByPaladin) continue;
-      if (p.card.rank === 10 || p.isTenOverride) {
+      if (!p.tenCancelled && (p.card.rank === 10 || p.isTenOverride)) {
         tenOverrideSuit = p.effSuit;
       }
     }

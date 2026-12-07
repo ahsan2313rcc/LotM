@@ -33,6 +33,7 @@ import { ABILITY_HANDLERS, verifyAbilityRegistry } from './abilities.js';
 import { CHAOS_HANDLERS } from './chaos.js';
 import { SUIT_HANDLERS } from './suits.js';
 import { FACE_HANDLERS } from './faces.js';
+import { evaluateEndOfRoundActing } from './acting.js';
 import { step } from './engine.js';
 
 /**
@@ -711,6 +712,31 @@ export function runUnifiedScreening() {
         const ok = decayOk && alloyOk && noAlloyOk;
         return { ok, cmd: 'v2.2_rules', netlist: `decay=${c0}/${c1}/${c2}/${c3} alloy=${alloyOk}`, note: ok ? '4-round decay (3→2→1→0) & Alchemist Face Wildcard verified' : 'Failed' };
       }
+    },
+    {
+      id: 'fix_temperance_and_shepherd',
+      name: 'Fixed Rules: X14 Temperance Cancels 10 Override & P12 S5 Shepherd Leeway Digestion',
+      rule: 'X14 Temperance cancels a played 10 Trump-override; P12 S5 Shepherd ascending with ±2 leeway digests before paying reckless discard cost.',
+      run: () => {
+        // 1. Temperance cancels 10 Trump-override so Led Suit still wins!
+        const wTemp = evaluateTrickWinner([
+          { playerId: 0, card: makeCardFromCode('S8'), effValue: 8, effSuit: 'swords' },
+          { playerId: 1, card: makeCardFromCode('W10'), effValue: 10, effSuit: 'wands', isTenOverride: false, tenCancelled: true }
+        ], makeCardFromCode('C5'), {});
+        const tempOk = wTemp?.playerId === 0;
+        // 2. Shepherd P12 S5 ascending with ±2 leeway digests & draws +1 instead of reckless -3 discard!
+        const b = makeScreeningBoard({ pid: 12, seq: 5 });
+        b.phase = 'ASCEND';
+        b.players[0].abilityUsed = true;
+        b.players[0].mods.usedAbil = true;
+        b.players[0].mods.mathLeeway = 2;
+        b.players[0].bag = [makeCardFromCode('S3')]; // 3 != 5, valid only with ±2 leeway!
+        const hBefore = b.players[0].hand.length;
+        const r = step(b, '#1: @q4(S3)', { interactive: false });
+        const shepOk = r.ok && r.state.players[0].seq === 4 && r.state.players[0].hand.length === hBefore + 1 && !r.outNetlist.join(' ').includes('@q4*');
+        const ok = tempOk && shepOk;
+        return { ok, cmd: 'X14 + #1: @q4(S3)', netlist: r.outNetlist.join(' '), note: ok ? 'Temperance 10-cancel & Shepherd leeway digestion verified' : `tempOk=${tempOk} shepOk=${shepOk}` };
+      }
     }
   ];
 
@@ -732,8 +758,32 @@ export function runUnifiedScreening() {
     });
   }
 
+  // 4. ALL 198 ACTING CONDITION CHECKS (22 Pathways × 9 Sequences) via Unified Engine!
+  for (const pw of PATHWAYS) {
+    for (let sq = 9; sq >= 1; sq--) {
+      const aRes = testActingCondition(pw.id, sq);
+      rows.push({
+        id: `act_${pw.id}_${sq}`,
+        category: 'acting',
+        tag: `act_z${pw.id}q${sq}`,
+        loadCfg: { type: 'acting', pid: pw.id, seq: sq },
+        name: `Acting: ${pw.arcana} S${sq} — ${pw.seqs[sq].name}`,
+        rule: pw.seqs[sq].acting,
+        cmd: aRes.steps.join(' ; '),
+        ok: aRes.ok,
+        liveOk: aRes.ok,
+        headlessOk: aRes.ok,
+        parity: aRes.ok,
+        netlist: aRes.netlist,
+        liveNote: aRes.ok ? (aRes.digestReason || aRes.netlist) : aRes.error,
+        headlessNote: 'Unified Acting Evaluator'
+      });
+    }
+  }
+
   const abilitiesPassed = rows.filter(r => r.category === 'ability' && r.ok).length;
   const chaosPassed = rows.filter(r => r.category === 'chaos' && r.ok).length;
+  const actingPassed = rows.filter(r => r.category === 'acting' && r.ok).length;
   const corePassed = rows.filter(r => r.category === 'core' && r.ok).length;
   const totalCore = rows.filter(r => r.category === 'core').length;
   const totalPassed = rows.filter(r => r.ok).length;
@@ -745,6 +795,8 @@ export function runUnifiedScreening() {
       abilitiesTotal: 198,
       chaosPassed,
       chaosTotal: 22,
+      actingPassed,
+      actingTotal: 198,
       corePassed,
       coreTotal: totalCore,
       totalPassed,
@@ -753,3 +805,182 @@ export function runUnifiedScreening() {
     }
   };
 }
+
+/**
+ * Behavioral Acting Condition Test for any single (Pathway, Sequence) pair.
+ * Used by both `runUnifiedScreening()` (all 198 checks) and Demo Board Lab's live "Test Acting" button.
+ * Runs real Unified Netlist Engine commands (`step` + `evaluateEndOfRoundActing`) and verifies:
+ *   1. Starts undigested (`actingDone === false`)
+ *   2. Executing the real tactical condition matching `PATHWAYS[pid].seqs[seq].acting` digests (`actingDone === true`)
+ */
+export function testActingCondition(pid, seq) {
+  const pw = PATHWAYS[pid];
+  const sd = pw?.seqs?.[seq];
+  if (!pw || !sd) {
+    return { ok: false, pid, seq, steps: [], netlist: '', error: `Unknown pathway/seq P${pid} S${seq}` };
+  }
+
+  const b = makeScreeningBoard({ pid, seq });
+  // Ensure Tester (#1) has a clean versatile Hand (Trump 5, Trump 9, Swords 4, Pentacles 2, Wands 7, Knight SN)
+  // and 3-card Bag capability so bag/hand/low-card/trump/attack/end-round checks all run cleanly.
+  b.trumpCard = makeCardFromCode('C7');
+  b.players[0].hand = ['C5', 'C9', 'S4', 'P2', 'W7', 'SN'].map(makeCardFromCode);
+  b.players[0].bag = ['S3', 'C4', 'P1'].map(makeCardFromCode);
+  // Keep rivals' hands non-trump low cards so #1 can win a trick cleanly when testing trick-win acting!
+  b.players[1].hand = ['S2', 'W3', 'P4', 'S6', 'W4', 'P5'].map(makeCardFromCode);
+  b.players[2].hand = ['W2', 'S5', 'P3', 'W6', 'S7', 'P6'].map(makeCardFromCode);
+
+  // Special board prep for specific ability prerequisites:
+  if (pid === 3 && seq === 3) {
+    // Unaging (P3S3): needs <3 Bag slots so it can pull top Grave card into Bag
+    b.players[0].bag = ['S3', 'C4'].map(makeCardFromCode);
+  } else if (pid === 0 && seq === 4) {
+    // Bizarro Sorcerer (P0S4): needs <3 Bag slots to tuck Grave card as Page Trap
+    b.players[0].bag = ['S3', 'C4'].map(makeCardFromCode);
+  } else if (pid === 12 && seq === 6) {
+    // Rose Bishop (P12S6): needs <3 Bag slots to graft numbered Grave card
+    b.players[0].bag = ['S3', 'C4'].map(makeCardFromCode);
+  } else if (pid === 15 && seq === 2) {
+    // Bloody Archduke (P15S2): hits rivals with <=5 Hand cards
+    b.players[1].hand = b.players[1].hand.slice(0, 4);
+  } else if (pid === 15 && seq === 1) {
+    // Filthy Monarch (P15S1): hits rival Hand
+    b.players[1].hand = b.players[1].hand.slice(0, 3);
+  } else if (pid === 20 && seq === 7) {
+    // Interrogator (P20S7): rival holds Cups (Trump) for guaranteed hit
+    b.players[1].hand[0] = makeCardFromCode('C2');
+  } else if (pid === 20 && seq === 2) {
+    // Balancer (P20S2): ensure #1 has >= maxHand at round end
+    b.players[1].hand = b.players[1].hand.slice(0, 4);
+    b.players[2].hand = b.players[2].hand.slice(0, 4);
+  } else if (pid === 19 && seq === 1) {
+    // White Angel (P19S1): win trick with >=4 Hand cards
+    b.players[0].hand.push(makeCardFromCode('P8'));
+  }
+
+  const startUndigested = !b.players[0].actingDone;
+  const stepsTaken = [];
+  const allNet = [];
+  let st = b;
+
+  const runCmd = (cmd) => {
+    stepsTaken.push(cmd);
+    const r = step(st, cmd, { interactive: false });
+    if (!r.ok) return { ok: false, error: `Command '${cmd}' failed: ${r.error}` };
+    st = r.state;
+    if (r.outNetlist?.length) allNet.push(...r.outNetlist);
+    return { ok: true };
+  };
+
+  // Step 1: Cast own Sequence Ability (every pathway except pure passive still benefits or requires usedAbil)
+  const abCmd = TARGETED_ABILITY_TAGS.has(sd.tag) ? `#1: z${pid}q${seq}(#2)` : `#1: z${pid}q${seq}`;
+  let r = runCmd(abCmd);
+  if (!r.ok) {
+    return { ok: false, pid, seq, steps: stepsTaken, netlist: allNet.join(' | '), error: r.error, finalState: st };
+  }
+
+  // Step 2: Execute the pathway/sequence's authentic tactical acting play if not already digested by real ability effect
+  if (!st.players[0].actingDone) {
+    // Helper: pick a winning trick card from #1's hand (prefer low trump C5 for Lawyer/Barbarian, else C9/high)
+    const playTrickWin = ({ preferLow = false, preferCard = null } = {}) => {
+      const h0 = st.players[0].hand;
+      let c0 = preferCard ? h0.find(c => cardCode(c) === preferCard) : null;
+      if (!c0 && preferLow) c0 = h0.find(c => c.type === 'minor' && c.rank <= 6 && c.suit === 'cups') || h0.find(c => c.type === 'minor' && c.rank <= 6);
+      if (!c0) c0 = h0.find(c => cardCode(c) === 'C9') || h0.find(c => c.type === 'minor' && c.suit === 'cups' && c.rank <= 10) || h0.find(c => c.type === 'minor' && c.rank <= 10) || h0[0];
+      if (!c0) return { ok: false, error: 'No card in #1 hand to play trick' };
+      const code0 = cardCode(c0);
+      const tgt0 = (c0.suit === 'swords' || c0.suit === 'wands' || c0.rank === 14) ? '(#2)' : '';
+      let r0 = runCmd(`#1: ${code0}${tgt0}`);
+      if (!r0.ok) return r0;
+      // Let Rival A (#2) and Rival B (#3) finish the trick with weak non-trump cards so #1 wins!
+      let guard = 0;
+      while (st.phase === 'TRICK' && !st.pending && guard < 4) {
+        const seat = st.trickOrder[st.trickTurnIdx];
+        if (seat == null || seat === 0) break;
+        const pl = st.players[seat];
+        if (!pl || pl.hand.length === 0) break;
+        // Pick weakest non-trump minor card
+        const weak = [...pl.hand].sort((a, b) => {
+          const aT = a.suit === 'cups' || a.rank === 10 ? 100 : (a.rank || 0);
+          const bT = b.suit === 'cups' || b.rank === 10 ? 100 : (b.rank || 0);
+          return aT - bT;
+        })[0];
+        const wc = cardCode(weak);
+        const wTgt = (weak.suit === 'swords' || weak.suit === 'wands' || weak.rank === 14)
+          ? (seat === 1 ? '(#3)' : '(#2)') // attack other rival so #1's untargeted/clean survival stays intact!
+          : '';
+        r0 = runCmd(`#${seat + 1}: ${wc}${wTgt}`);
+        if (!r0.ok) return r0;
+        guard++;
+      }
+      return { ok: true };
+    };
+
+    if (pid === 4 && (seq === 9 || seq === 8)) {
+      // Lawyer & Barbarian: play low card (<=6) & win trick!
+      r = playTrickWin({ preferLow: true });
+    } else if (pid === 4 && seq === 4) {
+      // Earl of the Fallen: trigger doubled Suit Action (play Pentacle P2)
+      r = playTrickWin({ preferCard: 'P2' });
+    } else if (pid === 14 && seq === 8) {
+      // Lunatic: trigger doubled Attack Suit Action (play Sword S4)
+      r = playTrickWin({ preferCard: 'S4' });
+    } else if (pid === 1 && seq === 6) {
+      // Scribe: already fired 1 Suit Action via z1q6 -> fire 2nd Suit Action via trick card!
+      r = playTrickWin({ preferCard: 'P2' });
+    } else if (pid === 6 && seq === 6) {
+      // Prometheus: rival plays a Suit Action -> Prometheus hijacks it!
+      st.trickOrder = [1, 2, 0];
+      st.trickTurnIdx = 0;
+      st.activeSeat = 1;
+      r = runCmd('#2: P4');
+    } else if (pid === 3 && seq === 8) {
+      // Instigator: force a rival Hand discard via Wands!
+      r = playTrickWin({ preferCard: 'W7' });
+    } else if (pid === 14 && seq === 9) {
+      // Prisoner: end round WITHOUT playing an attack card (play Pentacle P2, then END_ROUND)
+      r = playTrickWin({ preferCard: 'P2' });
+    } else if (pid === 7 && seq === 2) {
+      // Weather Warlock: Swords become Trump, so win trick with Swords S4 (+2 = 6 Trump)!
+      r = playTrickWin({ preferCard: 'S4' });
+    } else if (pid === 10 && seq === 5) {
+      // Winner: win trick (or Jackpot)
+      r = playTrickWin();
+    } else if (pid === 12 && seq === 9) {
+      // Secrets Suppliant: already self-discarded via z12q9 -> win trick!
+      r = playTrickWin();
+    } else {
+      // Standard tactical trick win (handles Trick-Play, Trick-Win, Suit-Action, & sets up clean End-of-Round)
+      r = playTrickWin();
+    }
+    if (!r.ok) {
+      return { ok: false, pid, seq, steps: stepsTaken, netlist: allNet.join(' | '), error: r.error, finalState: st };
+    }
+  }
+
+  // Step 3: For End-of-Round survival / bag / hand conditions, evaluate END_ROUND acting cleanly!
+  if (!st.players[0].actingDone) {
+    const eorTokens = [];
+    evaluateEndOfRoundActing(st, eorTokens);
+    stepsTaken.push('END_ROUND');
+    if (eorTokens.length > 0) allNet.push(`E${st.round}: ${eorTokens.join(', ')}`);
+  }
+
+  const digested = !!st.players[0].actingDone;
+  const ok = startUndigested && digested;
+  const digestTok = allNet.find(line => line.includes(`#1: q${seq}$`)) || '';
+  return {
+    ok,
+    pid,
+    seq,
+    tag: `act_z${pid}q${seq}`,
+    name: `${pw.arcana} S${seq} — ${sd.name}`,
+    actingRule: sd.acting,
+    steps: stepsTaken,
+    netlist: allNet.join(' | '),
+    digestReason: digestTok || (digested ? `Digested Seq ${seq} ✓` : ''),
+    error: ok ? null : `Acting condition did NOT digest (startUndigested=${startUndigested}, digested=${digested})`,
+    finalState: st
+  };
+}
+

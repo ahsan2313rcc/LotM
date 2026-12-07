@@ -1007,6 +1007,7 @@ export function step(prevState, commandStr, opts = {}) {
           actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
           tokens.push(`${pCode(target.id)}: -/${cardCode(v)}`);
         }
+        if (victims.length > 0) evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
       } else if (pi.subtype === 'DETECTIVE_SUIT' && target) {
         const pool = [...target.hand];
         const rev = [];
@@ -1018,6 +1019,7 @@ export function step(prevState, commandStr, opts = {}) {
         if (rev.some(c => getCardSuit(c) === parsed.suit)) {
           actor.mods.detectiveGuessedRight = true;
           drawForPlayer(state, actor, 1, tokens);
+          evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
         }
       }
       appendOut(state, outLines, `${pCode(actor.id)}: SUIT(${suitCode(parsed.suit)}) (${tokens.join(', ')})`);
@@ -1033,6 +1035,7 @@ export function step(prevState, commandStr, opts = {}) {
           target.skipNextTurn = true;
           actor.mods.forcedSkip = true;
           tokens.push(`${pCode(target.id)}x`);
+          evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
         } else if (parsed.mode === 'disc' && target) {
           applyHandDiscard(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
         } else {
@@ -1080,6 +1083,10 @@ export function step(prevState, commandStr, opts = {}) {
             removeCardFromZone(actor.bag, rem.uid);
             state.grave.unshift(rem);
             actor.bagLostThisRound = true;
+            if (attacker) {
+              attacker.mods.landedBagHit = (attacker.mods.landedBagHit || 0) + 1;
+              evaluatePlayerActing(state, attacker, 'CHAOS', {}, tokens);
+            }
             tokens.push(`${pCode(actor.id)}: -/${cardCode(rem)}`);
           }
         } else {
@@ -1153,11 +1160,17 @@ export function step(prevState, commandStr, opts = {}) {
         state.grave.unshift(c);
         dropped.push(c);
       }
-      actor.lostCardThisRound = true;
-      if (pi.afterEffect) actor.mods.selfDiscarded = true;
+      if (pi.afterEffect) {
+        actor.mods.selfDiscarded = true;
+      } else {
+        actor.lostCardThisRound = true;
+      }
       tokens.push(`${pCode(actor.id)}: ${dropped.map(c => '-' + cardCode(c)).join(',')}`);
       advancePendingQueue(state);
-      if (pi.afterEffect) runAfterEffect(state, pi.afterEffect, tokens);
+      if (pi.afterEffect) {
+        runAfterEffect(state, pi.afterEffect, tokens);
+        evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
+      }
       appendOut(state, outLines, `${pCode(actor.id)}: CHO(${parsed.cards.join(',')}) (${tokens.join(', ')})`);
       if (!state.pending && state.phase === 'TRICK') {
         skipEmptyTrickPlayers(state, outLines);
@@ -1230,6 +1243,7 @@ export function step(prevState, commandStr, opts = {}) {
           actor.bag.push(c);
           actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
           tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}`);
+          evaluatePlayerActing(state, actor, 'BAG_TUCK', { card: c }, tokens);
         }
         if (pi.setAddedDeckToBag) actor.mods.addedDeckToBag = true;
       } else if (sub === 'EXILE_BAG_CARD') {
@@ -1598,9 +1612,13 @@ export function step(prevState, commandStr, opts = {}) {
         return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Cards ${parsed.cards.join('+')} do not satisfy Sequence ${actor.seq} math.` };
       }
 
-      // Lawyer (P4S9) keep-1 loophole
-      const exactCheck = checkAscensionMath(chosen, actor.seq, { ...actor.mods, mathLeeway: 0 });
+      // Lawyer (P4S9) keep-1 loophole & Shepherd (P12S5) ascendedLeeway acting check
+      const exactCheck = checkAscensionMath(chosen, actor.seq, { ...actor.mods, mathLeeway: 0, planterPerCardLeeway: 0 });
       const usedLeeway = !exactCheck.valid && !!actor.mods?.lawyerKeepOne;
+      if (!exactCheck.valid && ((actor.mods?.mathLeeway || 0) > 0 || (actor.mods?.planterPerCardLeeway || 0) > 0)) {
+        actor.mods.ascendedLeeway = true;
+        evaluatePlayerActing(state, actor, 'ASCEND', {}, []);
+      }
       const keepCard = usedLeeway && chosen.length > 0 ? chosen[0] : null;
       const spentCards = keepCard ? chosen.filter(c => c.uid !== keepCard.uid) : chosen;
       for (const sc of spentCards) {

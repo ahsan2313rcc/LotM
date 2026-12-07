@@ -50,7 +50,7 @@ export function face_page(state, { defender, attacker, trapCard, tokens = [] }) 
 
   if (stolen && attacker) {
     tokens.push(
-      `${pCode(defender.id)}: -/${cardCode(trapCard)}`,
+      `${pCode(defender.id)}: -/${cardCode(trapCard)} (TRAP)`,
       `${pCode(attacker.id)}: ${fromBag ? '-/' : '-'}${cardCode(stolen)}s>${pCode(defender.id)}`
     );
   } else {

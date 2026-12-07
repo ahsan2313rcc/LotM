@@ -361,6 +361,22 @@ export function TrainScreen({
             <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden">
               <div className="h-full bg-sky-400 transition-all" style={{ width: `${Math.min(100, (trainProgress.done / Math.max(1, trainProgress.total)) * 100)}%` }} />
             </div>
+            {trainProgress.valProgress && (
+              <div className="pt-1.5 space-y-1 border-t border-sky-500/20">
+                <div className="flex justify-between text-[11px] font-bold text-emerald-300 gap-2 flex-wrap">
+                  <span>
+                    Validating ({trainProgress.valProgress.mode === 'deep' ? 'Deep Search' : trainProgress.valProgress.mode === 'fast' ? 'Fast Search' : 'Policy-Only'} vs D{trainProgress.valProgress.vsDepth}): {trainProgress.valProgress.done} / {trainProgress.valProgress.total} games
+                  </span>
+                  <span>
+                    W{trainProgress.valProgress.wins} / L{trainProgress.valProgress.losses}{trainProgress.valProgress.draws ? ` / D${trainProgress.valProgress.draws}` : ''}
+                    {trainProgress.valProgress.done > 0 ? ` (${Math.round(100 * trainProgress.valProgress.wins / trainProgress.valProgress.done)}%)` : ''}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                  <div className="h-full bg-emerald-400 transition-all" style={{ width: `${Math.min(100, (trainProgress.valProgress.done / Math.max(1, trainProgress.valProgress.total)) * 100)}%` }} />
+                </div>
+              </div>
+            )}
           </div>
         )}
 

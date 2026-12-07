@@ -15,7 +15,8 @@ import {
   randInt,
   shuffleDeterministic,
   removeCardFromZone,
-  isCardExiled
+  isCardExiled,
+  trackGainedCards
 } from './state.js';
 import { applyHandDiscard } from './suits.js';
 import { evaluatePlayerActing } from './acting.js';
@@ -60,6 +61,7 @@ export const CHAOS_HANDLERS = {
     const chosen = actor.hand.splice(idx, 1)[0];
     const oldT = state.trumpCard;
     actor.hand.push(oldT);
+    trackGainedCards(actor, oldT);
     state.trumpCard = chosen;
     state.roundMods.trumpChanged = true;
     tokens.push(`${pCode(actor.id)}: -${cardCode(chosen)}, +${cardCode(oldT)}, T=${cardCode(chosen)}`);
@@ -114,6 +116,7 @@ export const CHAOS_HANDLERS = {
         removeCardFromZone(target.bag, rev.uid);
         state.grave.unshift(rev);
         target.bagLostThisRound = true;
+        actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
         revealedPage = true;
         tokens.push(`${pCode(target.id)}: /V(${cardCode(rev)}), -/${cardCode(rev)}`);
       } else {
@@ -184,6 +187,8 @@ export const CHAOS_HANDLERS = {
     const tC = target.hand[tIdx];
     actor.hand[aIdx] = tC;
     target.hand[tIdx] = aC;
+    trackGainedCards(actor, tC);
+    trackGainedCards(target, aC);
     tokens.push(`${pCode(actor.id)}↔${pCode(target.id)} H(${cardCode(aC)}↔${cardCode(tC)})`);
   },
 
@@ -204,6 +209,8 @@ export const CHAOS_HANDLERS = {
     if (state.grave.length > 0) {
       const taken = state.grave.shift();
       actor.hand.push(taken);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, taken);
       tokens.push(`${pCode(actor.id)}: +${cardCode(taken)}g`);
     }
   },
@@ -268,19 +275,28 @@ export const CHAOS_HANDLERS = {
       state.grave.unshift(dc);
       sac.push('-' + cardCode(dc));
     }
-    if (sac.length > 0) tokens.push(`${pCode(actor.id)}: ${sac.join(',')}`);
+    if (sac.length > 0) {
+      actor.mods.selfDiscarded = true;
+      tokens.push(`${pCode(actor.id)}: ${sac.join(',')}`);
+    }
     const maxP = actor.mods?.maxBag || 3;
     const drawn = drawFromDeck(state, cost);
     const gained = [];
     for (const c of drawn) {
-      if (actor.bag.length < maxP) { actor.bag.push(c); gained.push('+/' + cardCode(c)); }
-      else { actor.hand.push(c); gained.push('+' + cardCode(c)); }
+      if (actor.bag.length < maxP) {
+        actor.bag.push(c);
+        actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
+        gained.push('+/' + cardCode(c));
+      } else {
+        actor.hand.push(c);
+        gained.push('+' + cardCode(c));
+      }
     }
     if (gained.length > 0) tokens.push(`${pCode(actor.id)}: ${gained.join(',')}`);
   },
 
   // 13. Death (Anytime): Destroy 1 random face-down card from EVERY player's Bag (before recycling 13).
-  ch_13_death(state, { tokens }) {
+  ch_13_death(state, { actor, tokens }) {
     if (state.roundMods.globalImmunity) return;
     for (const p of state.players) {
       if (p.skippedThisRound || p.mods?.bagImmune) continue;
@@ -290,6 +306,7 @@ export const CHAOS_HANDLERS = {
         removeCardFromZone(p.bag, rem.uid);
         state.grave.unshift(rem);
         p.bagLostThisRound = true;
+        if (actor && p.id !== actor.id) actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
         tokens.push(`${pCode(p.id)}: -/${cardCode(rem)}`);
       }
     }
@@ -351,6 +368,7 @@ export const CHAOS_HANDLERS = {
         removeCardFromZone(o.bag, rem.uid);
         state.grave.unshift(rem);
         o.bagLostThisRound = true;
+        actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
         tokens.push(`${pCode(o.id)}: -/${cardCode(rem)}`);
       }
     }
@@ -417,7 +435,9 @@ export const CHAOS_HANDLERS = {
       const idx = pickBestTuckIdx(actor);
       const tucked = actor.hand.splice(idx, 1)[0];
       actor.bag.push(tucked);
+      actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
       tokens.push(`${pCode(actor.id)}: +/${cardCode(tucked)}`);
+      evaluatePlayerActing(state, actor, 'BAG_TUCK', { card: tucked }, tokens);
     }
   },
 

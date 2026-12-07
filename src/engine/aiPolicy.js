@@ -1285,8 +1285,9 @@ export function runUnifiedSimGame({
   deferTrain = false,
   teacherDepth = 6,
   nnSearch = false,
-  searchMode = 'fast',
-  selfDistillSearch = false
+  searchMode = null,
+  selfDistillSearch = false,
+  lightEval = false
 } = {}) {
   const effNNBank = nnBank ? (nn ? { nn, ...nnBank } : nnBank) : (nn ? { nn } : null);
 
@@ -1310,8 +1311,8 @@ export function runUnifiedSimGame({
     p.name = `P${idx + 1} (${formatBrainLabel(b)})`;
   });
 
-  const initialSnapshot = stateToNetlist(state);
-  const commands = [];
+  const initialSnapshot = lightEval ? null : stateToNetlist(state);
+  const commands = lightEval ? null : [];
 
   // Per-seat RL training trackers (trajectories + per-step dense GAE rewards)
   const learners = [];
@@ -1358,6 +1359,7 @@ export function runUnifiedSimGame({
   let steps = 0;
 
   const sampleZones = () => {
+    if (lightEval) return;
     const nP = state.players.length;
     let hSum = 0, bSum = 0;
     const minSeq = Math.min(...state.players.map(pl => pl.seq));
@@ -1378,7 +1380,7 @@ export function runUnifiedSimGame({
   };
 
   while (state.phase !== 'GAME_OVER' && state.winnerId == null && state.round <= maxRounds && steps < maxSteps) {
-    if (state.round !== lastSampledRound) {
+    if (!lightEval && state.round !== lastSampledRound) {
       lastSampledRound = state.round;
       sampleZones();
     }
@@ -1386,6 +1388,7 @@ export function runUnifiedSimGame({
     const actingSeat = state.pending ? state.pending.seat : state.activeSeat;
     const brainId = seatBrains[actingSeat] || 'heuristic_6';
     const learner = learnerBySeat.get(actingSeat) || null;
+    const isNNSeat = typeof brainId === 'string' && brainId.startsWith('nn');
     const aiOpts = learner ? {
       training: true,
       evalLive: true,
@@ -1397,8 +1400,8 @@ export function runUnifiedSimGame({
       rng: () => detUnit(state, actingSeat, steps + 997)
     } : {
       evalLive: !!evalLive,
-      nnSearch: !!nnSearch,
-      searchMode
+      nnSearch: isNNSeat ? !!nnSearch : false,
+      searchMode: isNNSeat ? searchMode : null
     };
     const decision = chooseNetlistAICommand(state, brainId, effNNBank, aiOpts);
     if (!decision.cmd) break;
@@ -1408,8 +1411,8 @@ export function runUnifiedSimGame({
     const prevActing = learners.length > 0 ? state.players.map(pl => !!pl.actingDone) : null;
     const cmd = decision.cmd;
 
-    // Scrape command-level telemetry before executing
-    if (prevPhase === 'TRICK' && !state.pending) {
+    // Scrape command-level telemetry before executing (skipped during lightEval!)
+    if (!lightEval && prevPhase === 'TRICK' && !state.pending) {
       const cat = decision.chosenOption?.category;
       if (cat === 'ability') {
         pStats[actingSeat].abilitiesUsed++;
@@ -1435,7 +1438,7 @@ export function runUnifiedSimGame({
           }
         }
       }
-    } else if (decision.chosenOption?.category === 'chaos') {
+    } else if (!lightEval && decision.chosenOption?.category === 'chaos') {
       const m = cmd.match(/!X(\d+)/);
       if (m) {
         const cid = Number(m[1]);
@@ -1447,7 +1450,7 @@ export function runUnifiedSimGame({
     const res = step(state, cmd, { interactive: false, mutate: true, computeLegal: false });
     if (!res.ok) break;
 
-    commands.push(cmd);
+    if (commands) commands.push(cmd);
     state = res.state;
     steps++;
 
@@ -1473,41 +1476,43 @@ export function runUnifiedSimGame({
       }
     }
 
-    // Scrape output netlist lines for exact events (Ascension, Trick win, Mental Break)
-    for (const line of res.outNetlist) {
-      if (line.includes('MB()') || /^#\d+x\s*\(/.test(line)) {
-        mentalBreaks++;
-        const m = line.match(/#(\d+)x/);
-        if (m) {
-          const sid = Number(m[1]) - 1;
-          if (pStats[sid]) pStats[sid].lostTurns++;
-          for (const l of learners) {
-            if (l.trajectory.length) {
-              l.trajectory[l.trajectory.length - 1].reward += (sid === l.seat ? -0.12 : 0.08);
+    // Scrape output netlist lines for exact events (skipped during pure lightEval validation!)
+    if (!lightEval || learners.length > 0) {
+      for (const line of res.outNetlist) {
+        if (line.includes('MB()') || /^#\d+x\s*\(/.test(line)) {
+          mentalBreaks++;
+          const m = line.match(/#(\d+)x/);
+          if (m) {
+            const sid = Number(m[1]) - 1;
+            if (pStats[sid]) pStats[sid].lostTurns++;
+            for (const l of learners) {
+              if (l.trajectory.length) {
+                l.trajectory[l.trajectory.length - 1].reward += (sid === l.seat ? -0.12 : 0.08);
+              }
             }
           }
         }
-      }
-      if (/^T\d+&\s*#(\d+):/.test(line)) {
-        const m = line.match(/^T\d+&\s*#(\d+):/);
-        const sid = Number(m[1]) - 1;
-        if (pStats[sid]) pStats[sid].tricksWon++;
-        for (const l of learners) {
-          if (l.trajectory.length) {
-            l.trajectory[l.trajectory.length - 1].reward += (sid === l.seat ? 0.04 : -0.03);
+        if (/^T\d+&\s*#(\d+):/.test(line)) {
+          const m = line.match(/^T\d+&\s*#(\d+):/);
+          const sid = Number(m[1]) - 1;
+          if (pStats[sid]) pStats[sid].tricksWon++;
+          for (const l of learners) {
+            if (l.trajectory.length) {
+              l.trajectory[l.trajectory.length - 1].reward += (sid === l.seat ? 0.04 : -0.03);
+            }
           }
         }
-      }
-      if (/^#\d+:\s*@q\d+\*/.test(line)) {
-        undigestedAscends++;
-      } else if (/^#\d+:\s*@q\d+/.test(line)) {
-        digestedAscends++;
-        const m = line.match(/^#(\d+):/);
-        if (m) {
-          const sid = Number(m[1]) - 1;
-          for (const l of learners) {
-            if (sid === l.seat && l.trajectory.length) {
-              l.trajectory[l.trajectory.length - 1].reward += 0.06; // bonus for clean digested ascension
+        if (/^#\d+:\s*@q\d+\*/.test(line)) {
+          undigestedAscends++;
+        } else if (/^#\d+:\s*@q\d+/.test(line)) {
+          digestedAscends++;
+          const m = line.match(/^#(\d+):/);
+          if (m) {
+            const sid = Number(m[1]) - 1;
+            for (const l of learners) {
+              if (sid === l.seat && l.trajectory.length) {
+                l.trajectory[l.trajectory.length - 1].reward += 0.06; // bonus for clean digested ascension
+              }
             }
           }
         }

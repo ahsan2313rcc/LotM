@@ -55,8 +55,8 @@ check('Canonical unique tag counts (198 abilities, 22 chaos, 4 suits, 4 faces)',
   for (const tag of FACE_TAGS) assert.equal(typeof FACE_HANDLERS[tag], 'function', `Missing face handler ${tag}`);
 });
 
-// 2. Full 233-Check Behavioral Screening Suite
-check('Unified Behavioral Screening Suite (198 abilities + 22 chaos + 13 suits/faces/rules)', () => {
+// 2. Full 433-Check Behavioral Screening Suite (198 Abilities + 22 Chaos + 198 Acting + 15 Suits/Faces/Rules)
+check('Unified Behavioral Screening Suite (198 abilities + 22 chaos + 198 acting + 15 suits/faces/rules)', () => {
   const res = runUnifiedScreening();
   if (!res.summary.allPassed) {
     const fails = res.rows.filter(r => !r.ok).map(r => `${r.id} (${r.tag || r.name}): ${r.liveNote}`);
@@ -64,6 +64,7 @@ check('Unified Behavioral Screening Suite (198 abilities + 22 chaos + 13 suits/f
   }
   assert.equal(res.summary.abilitiesPassed, 198);
   assert.equal(res.summary.chaosPassed, 22);
+  assert.equal(res.summary.actingPassed, 198);
   assert.equal(res.summary.totalPassed, res.summary.totalTests);
   console.log(`      (${res.summary.totalPassed}/${res.summary.totalTests} behavioral assertions passed)`);
 });

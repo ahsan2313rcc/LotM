@@ -6,6 +6,7 @@ import { PATHWAYS, ABILITY_TAGS, ABILITY_META_BY_TAG } from '../data/constants.j
 import { cardCode } from '../utils/cards.js';
 import { pCode } from '../utils/netlist.js';
 import { pickWorstCardIdx, resolveTarget } from './state.js';
+import { evaluatePlayerActing } from './acting.js';
 import { ABILITIES_A } from './abilitiesA.js';
 import { ABILITIES_B } from './abilitiesB.js';
 
@@ -89,5 +90,8 @@ export function executeSequenceAbility(state, {
   }
 
   executeAbilityByTag(state, actorId, tag, targetId, copyDepth, interactive, tokens);
+  if (!overrideTag && !state.pending) {
+    evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
+  }
   return { ok: true, tag, meta: ABILITY_META_BY_TAG[tag], tokens };
 }
