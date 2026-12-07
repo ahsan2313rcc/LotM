@@ -22,7 +22,7 @@ import {
   SAMPLE_REPLAY_NETLIST
 } from './utils/netlist.js';
 import {
-  checkAscensionMath, findValidAscensionSubset, evaluateTrickWinner, getHandLimit
+  checkAscensionMath, findValidAscensionSubset, evaluateTrickWinner, getUndigestedCost, getHandLimit
 } from './utils/rules.js';
 import {
   extractBoardFeatures, extractCardIdFeatures, getCardUniqueId, buildCardKeySigns
@@ -1515,8 +1515,10 @@ export default function App() {
     if (keepCard) s.logs = addLog(s.logs, `LAWYER LOOPHOLE! ${p.name} kept ${cardShortName(keepCard)} in their Bag!`, 'gold');
 
     const digested = p.actingDone;
+    const undigestedCost = getUndigestedCost(p); // 4-round decay: 3 -> 2 -> 1 -> 0 (Free!)
     const oldSeq = p.seq;
     p.seq = oldSeq - 1;
+    p.seqRounds = 0;
     p.actingDone = false;
     p.safeRoundsCount = 0;
     p.ascendedThisRound = true;
@@ -1538,16 +1540,19 @@ export default function App() {
       const spentStr = formatSpentBagCodes(spentCards, oldSeq, p.mods);
       const drawStr = r.drawn.map(c => '+' + cardCode(c)).join(',');
       s.logs = addLog(s.logs, `SAFE ASCENSION! ${p.name} digested Seq ${oldSeq} → Seq ${p.seq} (${PATHWAYS[p.pathwayId].seqs[p.seq].name}) and drew +1 card!`, 'emerald', `${pCode(p.id)}: @q${p.seq} (${spentStr}${drawStr ? ', ' + drawStr : ''})`);
+    } else if (undigestedCost === 0) {
+      const spentStrF = formatSpentBagCodes(spentCards, oldSeq, p.mods);
+      s.logs = addLog(s.logs, `GRADUAL ASCENSION! ${p.name} advanced to Seq ${p.seq} for FREE (4th round at Seq ${oldSeq})!`, 'info', `${pCode(p.id)}: @q${p.seq}* (${spentStrF}, free)`);
     } else {
       if (p.isHuman && p.hand.length > 0) {
-        const cnt = Math.min(3, p.hand.length);
-        if (p.hand.length < 3) p.skipNextTurn = true;
-        s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: cnt, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '', reason: `Reckless (Undigested) Ascension to Seq ${p.seq} — choose ${cnt} Hand card(s) to discard.` };
+        const cnt = Math.min(undigestedCost, p.hand.length);
+        if (p.hand.length < undigestedCost) p.skipNextTurn = true;
+        s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: cnt, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '', reason: `Reckless (Undigested) Ascension to Seq ${p.seq} (cost ${undigestedCost}) — choose ${cnt} Hand card(s) to discard.` };
         const spentStrH = formatSpentBagCodes(spentCards, oldSeq, p.mods);
-        s.logs = addLog(s.logs, `RECKLESS ASCENSION! ${p.name} advanced Undigested to Seq ${p.seq} — choose ${cnt} Hand card(s) to discard.`, 'danger', `${pCode(p.id)}: @q${p.seq}* (${spentStrH})`);
+        s.logs = addLog(s.logs, `RECKLESS ASCENSION! ${p.name} advanced Undigested to Seq ${p.seq} (cost ${undigestedCost}) — choose ${cnt} Hand card(s) to discard.`, 'danger', `${pCode(p.id)}: @q${p.seq}* (${spentStrH})`);
       } else {
         let dropped = 0;
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < undigestedCost; i++) {
           if (p.hand.length === 0) {
             p.skipNextTurn = true;
             break;
@@ -1559,7 +1564,7 @@ export default function App() {
         const spentStrU = formatSpentBagCodes(spentCards, oldSeq, p.mods);
         s.logs = addLog(
           s.logs,
-          `RECKLESS ASCENSION! ${p.name} advanced Undigested to Seq ${p.seq} and lost ${dropped} Hand card(s)${p.skipNextTurn ? ' (LOSES NEXT TURN!)' : ''}!`,
+          `RECKLESS ASCENSION! ${p.name} advanced Undigested to Seq ${p.seq} (cost ${undigestedCost}) and lost ${dropped} Hand card(s)${p.skipNextTurn ? ' (LOSES NEXT TURN!)' : ''}!`,
           'danger',
           `${pCode(p.id)}: @q${p.seq}* (${spentStrU}, -${dropped}H)`
         );
@@ -1599,7 +1604,6 @@ export default function App() {
       if (trimmed > 0) {
         logs = addLog(logs, `HAND LIMIT (${cap}): ${p.name} discarded ${trimmed} excess card(s) to Grave.`, 'muted', `${pCode(p.id)}: (-${trimmed}H cap)`);
       }
-      // If ended round with 0 cards (and wasn't already skipped), they lose next turn & draw 2
       const mentalBreak = !p.skippedThisRound && hand.length === 0;
       if (mentalBreak) {
         logs = addLog(logs, `${p.name} ended the round with 0 cards — loses next turn (draws 2)!`, 'danger');
@@ -1607,6 +1611,7 @@ export default function App() {
       return {
         ...p,
         hand,
+        seqRounds: (!p.ascendedThisRound && p.seq > 0) ? (p.seqRounds || 0) + 1 : (p.seqRounds || 0),
         skipNextTurn: p.skippedThisRound ? false : (p.skipNextTurn || mentalBreak),
         skippedThisRound: false
       };

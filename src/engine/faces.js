@@ -8,12 +8,12 @@
 import { cardCode } from '../utils/cards.js';
 import { pCode, instantCastCode } from '../utils/netlist.js';
 import {
-  markDigested,
   removeCardFromZone,
   isCardExiled,
   pickWorstCardIdx,
   randInt
 } from './state.js';
+import { evaluatePlayerActing } from './acting.js';
 
 /**
  * Face Function 1: Page Trap (rank 11 or Bizarro/Despair trap card in Bag).
@@ -57,9 +57,8 @@ export function face_page(state, { defender, attacker, trapCard, tokens = [] }) 
     tokens.push(`${pCode(defender.id)}: -/${cardCode(trapCard)} (TRAP)`);
   }
 
-  if ((defender.pathwayId === 0 || defender.pathwayId === 3) && defender.seq === 4) {
-    markDigested(state, defender, 'Triggered a Page Trap', tokens);
-  }
+  defender.mods.triggeredPageTrap = true;
+  evaluatePlayerActing(state, defender, 'BLOCK', {}, tokens);
   return { triggered: true, stolen, fromBag };
 }
 
@@ -78,16 +77,15 @@ export function face_knight(state, { defender, attacker, knightCard, tokens = []
       target: attacker,
       sourceCard: removed,
       isInstantFace: true,
-      allowInterrupt: false, // instant counter-suit resolves immediately without infinite chain
+      allowInterrupt: false,
       tokens: subTokens
     });
   }
   state.grave.unshift(removed);
   tokens.push(instantCastCode(defender, cardCode(removed), subTokens.join(', ')));
 
-  if (defender.pathwayId === 8 && (defender.seq === 8 || defender.seq === 7)) {
-    markDigested(state, defender, 'Blocked a Sword with Knight', tokens);
-  }
+  defender.mods.blockedAttack = true;
+  evaluatePlayerActing(state, defender, 'BLOCK', {}, tokens);
   return { blocked: true, card: removed };
 }
 
@@ -113,12 +111,8 @@ export function face_queen(state, { defender, attacker, queenCard, tokens = [], 
   state.grave.unshift(removed);
   tokens.push(instantCastCode(defender, cardCode(removed), subTokens.join(', ')));
 
-  if (defender.pathwayId === 8 && (defender.seq === 8 || defender.seq === 7)) {
-    markDigested(state, defender, 'Blocked a Wand with Queen', tokens);
-  }
-  if (defender.pathwayId === 21 && defender.seq === 5) {
-    markDigested(state, defender, 'Blocked a Wand with Queen', tokens);
-  }
+  defender.mods.blockedAttack = true;
+  evaluatePlayerActing(state, defender, 'BLOCK', {}, tokens);
   return { blocked: true, card: removed };
 }
 
@@ -128,7 +122,6 @@ export function face_queen(state, { defender, attacker, queenCard, tokens = [], 
  */
 export function face_king(state, { actor, target, kingCard, tokens = [] }) {
   if (!actor || !target || !kingCard) return { stolen: null };
-  // Disciplinary Paladin (P20S5) forbids Face Cards for opponents
   if (state.roundMods.paladinLockOwner != null && actor.id !== state.roundMods.paladinLockOwner) {
     tokens.push(`${pCode(actor.id)}: King locked by Punishment`);
     return { stolen: null, locked: true };
@@ -137,10 +130,10 @@ export function face_king(state, { actor, target, kingCard, tokens = [] }) {
     tokens.push(`${pCode(target.id)}: King blocked (immune)`);
     return { stolen: null, immune: true };
   }
-  // One-time shield (Pugilist / Unwinged Angel / Provoker / Doctor)
   if (target.mods?.shieldOnce || target.mods?.handShieldOnce) {
     if (target.mods.shieldOnce) target.mods.shieldOnce = false;
     else target.mods.handShieldOnce = false;
+    target.mods.blockedAttack = true;
     tokens.push(`${pCode(target.id)}: shield blocked King`);
     if (target.mods.counterPunch && actor.hand.length > 0 && !actor.mods?.handImmune) {
       target.mods.counterPunch = false;
@@ -148,8 +141,8 @@ export function face_king(state, { actor, target, kingCard, tokens = [] }) {
       const dropped = actor.hand.splice(idx, 1)[0];
       state.grave.unshift(dropped);
       tokens.push(`${pCode(actor.id)}: -${cardCode(dropped)} (counter)`);
-      markDigested(state, target, 'Counter-Punched King attack', tokens);
     }
+    evaluatePlayerActing(state, target, 'BLOCK', {}, tokens);
     return { stolen: null, shielded: true };
   }
 
@@ -169,9 +162,6 @@ export function face_king(state, { actor, target, kingCard, tokens = [] }) {
     tokens.push(`${pCode(target.id)}: -${cardCode(stolen)}s>${pCode(actor.id)}`);
   }
 
-  if (actor.pathwayId === 16 && actor.seq === 2) {
-    markDigested(state, actor, 'Resolved King reveal & steal', tokens);
-  }
   return { stolen, revealed: revealedBefore };
 }
 

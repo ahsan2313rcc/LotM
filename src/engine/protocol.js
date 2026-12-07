@@ -147,6 +147,9 @@ export function parseCommand(raw) {
   const forbM = body.match(/^FORBID\(([SWPC])\)$/i);
   if (forbM) return { ok: true, type: 'CHOICE_FORBID_SUIT', seat, suit: SUIT_BY_CODE[forbM[1].toUpperCase()], raw: text };
 
+  const suitM = body.match(/^SUIT\(([SWPC])\)$/i);
+  if (suitM) return { ok: true, type: 'CHOICE_SUIT', seat, suit: SUIT_BY_CODE[suitM[1].toUpperCase()], raw: text };
+
   const modeM = body.match(/^MODE\(([a-z0-9_]+)\)$/i);
   if (modeM) return { ok: true, type: 'CHOICE_MODE', seat, mode: modeM[1].toLowerCase(), raw: text };
 
@@ -316,6 +319,14 @@ export function getLegalCommands(state) {
       return { seat, phase: state.phase, pendingType: pi.type, commands };
     }
 
+    if (pi.type === 'CHOOSE_SUIT') {
+      const list = pi.allowedSuits?.length ? pi.allowedSuits : SUITS;
+      for (const s of list) {
+        commands.push({ cmd: `${sc}: SUIT(${suitCode(s)})`, label: `Choose ${s}`, category: 'choice', meta: { suit: s } });
+      }
+      return { seat, phase: state.phase, pendingType: pi.type, commands };
+    }
+
     if (pi.type === 'MODE_CHOICE') {
       for (const opt of pi.options || []) {
         commands.push({ cmd: `${sc}: MODE(${opt.key})`, label: opt.label, category: 'choice', meta: { mode: opt.key } });
@@ -469,8 +480,12 @@ export function getLegalCommands(state) {
       }
     }
 
-    // Play a card into the Trick
-    for (const c of pl.hand) {
+    // Play a card into the Trick (respect Ocean Songster P5S5 forced card if still in Hand)
+    const forcedCard = pl.mods?.forcedTrickCardUid
+      ? pl.hand.find(c => c.uid === pl.mods.forcedTrickCardUid || cardCode(c) === pl.mods.forcedTrickCardUid)
+      : null;
+    const playableHand = forcedCard ? [forcedCard] : pl.hand;
+    for (const c of playableHand) {
       const code = cardCode(c);
       const needsTarget = c.type === 'major'
         ? TARGETED_CHAOS_TAGS.has(PATHWAYS[c.majorId]?.chaosTag)

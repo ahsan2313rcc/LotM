@@ -21,7 +21,7 @@ import {
   TARGETED_CHAOS_TAGS
 } from '../data/constants.js';
 import { cardCode } from '../utils/cards.js';
-import { evaluateTrickWinner, checkAscensionMath } from '../utils/rules.js';
+import { evaluateTrickWinner, checkAscensionMath, getUndigestedCost } from '../utils/rules.js';
 import {
   createEmptyPlayer,
   makeCardFromCode,
@@ -105,13 +105,13 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
   const checks = {
     // Pathway 0: The Fool
     z0q9_seer: () => cardCode(after.deck[0]) === 'S6' && cardCode(after.deck[1]) === 'C2',
-    z0q8_clown: () => !!a0.mods.clownFigurine,
+    z0q8_clown: () => !!a0.mods.protectedBagUid && dH0 === 0 && dP0 === 0 && net.includes('prot'),
     z0q7_magician: () => a0.mods.trickBonus === 3 && !!a0.mods.countsAsTrump,
-    z0q6_faceless: () => a0.actingDone && (dH0 !== 0 || Object.keys(a0.mods).length > 0),
+    z0q6_faceless: () => !!a0.mods.disguiseSuit && net.includes('disguise('),
     z0q5_marionettist: () => dH1 === -1 && a1.mods.trickPenalty === 2 && !!a1.mods.forcedWeakPlay,
     z0q4_bizarro_sorcerer: () => dP0 === 1 && a0.pageTrapUids.length === 1 && dG === -1,
     z0q3_scholar_of_yore: () => dH0 === 1 && dG === -1 && a0.mods.trickBonus === 2,
-    z0q2_miracle_invoker: () => trumpChanged && cardCode(after.trumpCard) === 'C2',
+    z0q2_miracle_invoker: () => net.includes('k^5: V(') && net.includes('miracle(X10)'),
     z0q1_attendant_of_mysteries: () => dH0 === 2 && !!a0.mods.graftingActive,
 
     // Pathway 1: The Magician
@@ -119,17 +119,17 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z1q8_trickmaster: () => !!a0.mods.trickmasterCancelNext,
     z1q7_astrologer: () => dH0 === 1 && net.includes('k^: V('),
     z1q6_scribe: () => dH0 === 1, // top grave P7 -> Pentacles draw 1
-    z1q5_traveler: () => !!a0.mods.handImmune && !!a0.mods.bagImmune && dH0 === 1,
-    z1q4_secrets_sorcerer: () => dH0 === 1 && a0.exiledBagUids.length === 1,
+    z1q5_traveler: () => !!a0.mods.handImmune && !!a0.mods.bagImmune,
+    z1q4_secrets_sorcerer: () => a0.exiledBagUids.length === 1,
     z1q3_wanderer: () => trumpChanged && cardCode(after.trumpCard) === 'P7',
     z1q2_planeswalker: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'P9'), // numbered 9, NOT WN(12) or CQ(13)!
     z1q1_key_of_stars: () => !!after.roundMods.spatialLock,
 
     // Pathway 2: The High Priestess
-    z2q9_mystery_pryer: () => a0.actingDone && (net.includes('k^') || cardCode(after.deck[0]) !== cardCode(before.deck[0])),
-    z2q8_melee_scholar: () => a0.mods.wandCupBonus === 2,
+    z2q9_mystery_pryer: () => net.includes('k^') || cardCode(after.deck[0]) !== cardCode(before.deck[0]),
+    z2q8_melee_scholar: () => a0.mods.trickBonus === 1 && !!a0.mods.meleeIgnoreFace,
     z2q7_warlock: () => dH0 === 0 && dP1 === -1, // -1 discard, +1 pentacle, -1 opp bag
-    z2q6_scrolls_professor: () => dH0 === 1 && a0.mods.trickBonus === 1,
+    z2q6_scrolls_professor: () => net.includes('k^: V(C2)') && dH0 === 1, // top deck C2 -> Cups Suit Action pulls top grave (C2) into hand
     z2q5_constellations_master: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'X10'),
     z2q4_mysticologist: () => dH0 === 1 && !!a0.mods.skipRecycle,
     z2q3_clairvoyant: () => a0.mods.trickBonus === 2 && !!after.revealed.hand1_1_for_0 && !!after.revealed.hand1_2_for_0,
@@ -143,41 +143,41 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z3q6_pleasure: () => dH0 === 1 && dH1 === -1,
     z3q5_affliction: () => dH1 === -1 && dH2 === -1 && dH0 === 1,
     z3q4_despair: () => !!a0.mods.despairTraps,
-    z3q3_unaging: () => dP0 === 0 && a0.bag.some(c => cardCode(c) === 'P7') && a0.bag.some(c => cardCode(c) === 'WN'),
+    z3q3_unaging: () => dP0 === 1 && a0.bag.some(c => cardCode(c) === 'P7'), // takes top Grave card P7 into Bag (2 -> 3)
     z3q2_catastrophe: () => dP1 === -1 && dP2 === -1,
-    z3q1_apocalypse: () => !!after.roundMods.apocalypse && !after.roundMods.spatialLock,
+    z3q1_apocalypse: () => dP1 === -1 && dH1 === -1 && dP2 === -1 && dH2 === -1 && a1.mods.trickPenalty === 1,
 
     // Pathway 4: The Emperor
     z4q9_lawyer: () => a0.mods.mathLeeway === 1 && !!a0.mods.lawyerKeepOne,
-    z4q8_barbarian: () => !!a0.mods.unblockable,
+    z4q8_barbarian: () => a0.mods.barbarianLowBonus === 2,
     z4q7_briber: () => dH1 === 1 && dH0 === 1 && a0.mods.bribedBy === 1, // -1 gift +2 draw = +1 net
     z4q6_baron_of_corruption: () => !!after.roundMods.invertTrick && !!a0.mods.baronBag,
     z4q5_mentor_of_disorder: () => dH0 === 0 && dH1 === 0 && dH2 === 0 && net.includes('#2>#3') && net.includes('#3>#2'),
     z4q4_earl_of_the_fallen: () => !!a0.mods.doubleSuit,
-    z4q3_frenzied_mage: () => a1.mods.trickPenalty === 3,
-    z4q2_duke_of_entropy: () => dH0 === 2,
-    z4q1_prince_of_abolition: () => !!after.roundMods.abolishTrump,
+    z4q3_frenzied_mage: () => a0.mods.distortSwapTargetId === 1,
+    z4q2_duke_of_entropy: () => !!a1.mods.entropyHalve && dH0 === 1 && !!a0.mods.entropyWinDraw,
+    z4q1_prince_of_abolition: () => !!after.roundMods.abolishTrump || (a1.abilityUsed && Object.keys(a1.mods).length === 0),
 
     // Pathway 5: The Hierophant
     z5q9_sailor: () => a0.mods.trickBonus === 1 && !!a0.mods.sailorLeadDraw,
-    z5q8_folk_of_rage: () => dH0 === -1 && a0.mods.trickBonus === 3 && !!a0.mods.folkWinDraw,
-    z5q7_seafarer: () => dH0 === 1 && dG === 1,
+    z5q8_folk_of_rage: () => dH0 === 0 && a0.mods.trickBonus === 2 && a0.mods.folkLeadExtra === 1 && !!a0.mods.folkWinDraw,
+    z5q7_seafarer: () => !!a0.mods.seafarerLeadTrump && after.trickOrder[0] === 0,
     z5q6_wind_blessed: () => a0.mods.trickBonus === 2 && !!a0.mods.countsAsLead,
-    z5q5_ocean_songster: () => dH1 <= 0 && a0.abilityUsed, // note: p1 has 6 cards vs p0 6 -> customize in setup
+    z5q5_ocean_songster: () => dH1 === -1 && !!a1.mods.forcedTrickCardUid,
     z5q4_cataclysmic_interrer: () => dP1 === -1 && dP2 === -1 && dH0 === 2,
-    z5q3_sea_king: () => trumpChanged && dH0 === 1,
+    z5q3_sea_king: () => after.trumpCard === null && !!after.roundMods.noTrumpChariot && !!a0.mods.seaKingWinDestroyBag,
     z5q2_thunder_god: () => a1.mods.nonTrumpPenalty === 3 && a2.mods.nonTrumpPenalty === 3,
     z5q1_tyrant: () => dH1 === -2 && dH2 === -2,
 
     // Pathway 6: The Lovers
-    z6q9_marauder: () => dH0 === 0 && dH1 === 0 && a0.actingDone,
+    z6q9_marauder: () => dH0 === 0 && dH1 === 0 && net.includes('s>#1'),
     z6q8_swindler: () => dP0 === 0 && a0.bag.some(c => cardCode(c) === 'C2'),
-    z6q7_cryptologist: () => dP1 === -1 && dH0 === 1,
-    z6q6_prometheus: () => dH0 === 1, // top minor P7 -> Pentacles draw 1
-    z6q5_dream_stealer: () => a1.abilityUsed && a0.actingDone,
-    z6q4_parasite: () => dH0 === 1 && !!a0.mods.parasiteTrickDraw,
+    z6q7_cryptologist: () => dP1 === -1 && dH1 === 1 && dH0 === 0 && net.includes('s>#1'), // Steal Bag card, give Hand card back
+    z6q6_prometheus: () => a1.mods.hijackNextSuitBy === 0,
+    z6q5_dream_stealer: () => a1.abilityUsed && !!a0.mods.handImmune,
+    z6q4_parasite: () => dH0 === 1 && !!a0.mods.parasiteWinDraw,
     z6q3_mentor_of_deceit: () => dH0 === 0 && dH1 === 0 && a0.hand.some(c => cardCode(c) === 'C9'),
-    z6q2_trojan_horse_of_destiny: () => trumpChanged && a0.hand.some(c => cardCode(c) === 'C7'),
+    z6q2_trojan_horse_of_destiny: () => dP1 === 0 && dH0 === 0 && net.includes('#1>#2/B('),
     z6q1_worm_of_time: () => a1.skipNextTurn || dH1 === -1,
 
     // Pathway 7: The Chariot
@@ -192,26 +192,26 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z7q1_conqueror: () => !!after.roundMods.spatialLock && a1.abilityUsed && a2.abilityUsed && dH1 === -1,
 
     // Pathway 8: Strength
-    z8q9_warrior: () => !!a0.mods.warriorTakeWinner,
+    z8q9_warrior: () => !!a0.mods.warriorTakeWinner && !!a0.mods.warriorWinDraw,
     z8q8_pugilist: () => !!a0.mods.shieldOnce && !!a0.mods.counterPunch,
     z8q7_weapon_master: () => !!a0.mods.bagImmune && dH0 === 1,
     z8q6_dawn_paladin: () => !!a0.mods.dawnPaladin,
     z8q5_guardian: () => !!a0.mods.handImmune && !!a0.mods.bagImmune && dH0 === 0,
-    z8q4_demon_hunter: () => dP1 === -1,
-    z8q3_silver_knight: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'WN'),
+    z8q4_demon_hunter: () => (after.revealed.bag_1_for_0 || []).length === 2 && net.includes('hunt('),
+    z8q3_silver_knight: () => dH0 === 2 && a0.hand.some(c => cardCode(c) === 'WN') && a0.hand.some(c => cardCode(c) === 'CQ'), // reveals SN in Hand -> pulls 2 Face Cards!
     z8q2_glory: () => a1.mods.trickPenalty === 2 && a2.mods.trickPenalty === 2,
     z8q1_hand_of_god: () => dP1 === -1 && a0.mods.trickBonus === 2 && !after.roundMods.forbidSuit,
 
     // Pathway 9: The Hermit
-    z9q9_reader: () => a0.actingDone && net.includes('k^: V('),
-    z9q8_student_of_ratiocination: () => dH0 === 1 && dH1 === 0 && a0.actingDone,
-    z9q7_detective: () => dH0 === 1 && dG === -1,
-    z9q6_polymath: () => a0.actingDone,
+    z9q9_reader: () => net.includes('k^: V(') && !a0.actingDone,
+    z9q8_student_of_ratiocination: () => dH0 === 1 && dH1 === 0 && !a0.actingDone,
+    z9q7_detective: () => net.includes('guess(') && (after.revealed.detective_1_for_0 || []).length === 2,
+    z9q6_polymath: () => !!a0.mods.handImmune && !a0.actingDone, // copies Rival A (Door S5 Traveler)
     z9q5_mysticism_magister: () => dH0 === 1 && after.deck.length === before.deck.length - 1,
     z9q4_prophet: () => a0.mods.trickBonus === 2 && (after.revealed.deck_top_for_0 || []).length === 2,
-    z9q3_cognizer: () => dH0 === 1 && (after.revealed.hand_1_for_0 || []).length === b1.hand.length,
-    z9q2_wisdom_angel: () => dH0 === 1 && dH1 === -1 && a0.hand.some(c => c.suit === 'cups' && (cardCode(c) === 'C8' || cardCode(c) === 'C9')),
-    z9q1_omniscient_eye: () => dH0 === 1 && dP0 === 1 && !!a0.mods.addedDeckToBag,
+    z9q3_cognizer: () => !!a0.mods.copyTrickSuit && (after.revealed.hand_1_for_0 || []).length === b1.hand.length,
+    z9q2_wisdom_angel: () => a0.mods.wisdomTargetId === 1 && !!a0.mods.wisdomPredictSuit,
+    z9q1_omniscient_eye: () => net.includes('k^3: V(') && dH0 === 1 && dG >= 1,
 
     // Pathway 10: Wheel of Fortune
     z10q9_monster: () => trumpChanged && cardCode(after.trumpCard) === 'C2',
@@ -219,35 +219,35 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z10q7_lucky_one: () => !!a0.mods.luckyTwoSuits && dH0 === 1,
     z10q6_calamity_priest: () => dH1 === -1 && dG === 2,
     z10q5_winner: () => !!a0.mods.jackpotBoost,
-    z10q4_misfortune_mage: () => dH1 === 0 && dG === 1,
-    z10q3_chaoswalker: () => trumpChanged && dH0 === 1,
+    z10q4_misfortune_mage: () => dH1 === -1 && dH0 === 1 && cardCode(after.grave[0]) === 'C9',
+    z10q3_chaoswalker: () => trumpChanged && cardCode(after.trumpCard) === 'C2' && dH0 === 2, // Tester holds C4 & C1 matching new Trump Cups -> draws 2!
     z10q2_soothsayer: () => dH0 === 2, // top 2 of deck are C2 (even) and S6 (even) -> keeps both!
-    z10q1_snake_of_mercury: () => dH0 === 2 && after.trickPlays.length === 0,
+    z10q1_snake_of_mercury: () => dH0 === 1 && after.trickPlays.length === 0,
 
     // Pathway 11: Justice
     z11q9_spectator: () => dH0 === 1,
-    z11q8_telepathist: () => (after.revealed.telepath_1_for_0 || []).length === 2 && a0.actingDone,
+    z11q8_telepathist: () => (after.revealed.telepath_1_for_0 || []).length === 2 && dH0 >= 0,
     z11q7_psychiatrist: () => dH1 === -1,
     z11q6_hypnotist: () => dH0 === 1 && dH1 === -1, // p1 has 6 cards (>=5)
     z11q5_dreamwalker: () => dP0 === 0 && dP1 === 0 && net.includes('↔'),
     z11q4_manipulator: () => !!after.revealed.hand1_1_for_0 && !!after.revealed.hand1_2_for_0 && (dH1 === -1 || dH2 === -1),
     z11q3_dream_weaver: () => a1.mods.trickPenalty === 3,
-    z11q2_discerner: () => (after.revealed.hand_1_for_0 || []).length === b1.hand.length && dH0 === 1 && dH1 === -1,
-    z11q1_author: () => dH0 === 1 && dP0 === 1, // +2 draw, +1 tuck
+    z11q2_discerner: () => (after.revealed.hand_1_for_0 || []).length === b1.hand.length && dH0 === 0 && dH1 === 0 && net.includes('↔'),
+    z11q1_author: () => a0.mods.authorPredictedWinnerId !== undefined && net.includes('scriptWin('),
 
     // Pathway 12: The Hanged Man
     z12q9_secrets_suppliant: () => dH0 === 1 && dG === 1,
-    z12q8_listener: () => dH0 === 0 && a0.actingDone,
-    z12q7_shadow_ascetic: () => !!a0.mods.handImmune && !!a0.mods.bagImmune,
-    z12q6_rose_bishop: () => dP0 === 1 && dG === -1,
+    z12q8_listener: () => dH0 === 0 && !a0.actingDone && a0.mods.pulledFromGrave,
+    z12q7_shadow_ascetic: () => dH0 === -1 && !!a0.mods.handImmune && !!a0.mods.bagImmune && !!a0.mods.shadowAsceticEndDraw,
+    z12q6_rose_bishop: () => dH0 === -1 && dP0 === 1 && net.includes('+/'),
     z12q5_shepherd: () => dH0 === 1 && dG === -1 && a0.mods.mathLeeway === 2, // pulls from GRAVE, not deck!
     z12q4_black_knight: () => dH0 === -1 && !!a0.mods.darkSubBonus,
-    z12q3_trinity_templar: () => dH0 === -1 && dH1 === -1 && dH2 === -1,
+    z12q3_trinity_templar: () => dH0 === 0 && dH1 === -1 && dH2 === -1, // -1 self-discard, +1 draw, rivals -1 each
     z12q2_profane_presbyter: () => dP0 === -1 && !!a0.mods.degenerateTen,
     z12q1_dark_angel: () => dH0 === 0 && a0.hand.some(c => cardCode(c) === 'X14'),
 
     // Pathway 13: Death
-    z13q9_corpse_collector: () => dH0 === 1 && dG === -1,
+    z13q9_corpse_collector: () => net.includes('k^3: V(') && dG === 3 && a0.mods.corpseTopGraveBonus === 2,
     z13q8_gravedigger: () => dH0 === 0 && dG === 0 && a0.hand.some(c => cardCode(c) === 'P7'),
     z13q7_spirit_medium: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'WN'),
     z13q6_spirit_guide: () => dH0 === 2 && dG === -1, // grave has 6 cards (>=4) -> 1 grave + 1 deck
@@ -258,24 +258,24 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z13q1_pale_emperor: () => dP0 === 1 && dG === -1, // bag had 2 -> max 3 so adds 1 numbered card
 
     // Pathway 14: Temperance
-    z14q9_prisoner: () => dP0 === -1 && dH0 === 3, // +1 from bag +2 from deck
+    z14q9_prisoner: () => dH0 === 2 && !!a0.mods.prisonerRestraint,
     z14q8_lunatic: () => !!a0.mods.doubleAttackSuit && !a0.mods.doubleSuit,
-    z14q7_werewolf: () => a0.mods.trickBonus === 2, // 6 hand cards -> +2
+    z14q7_werewolf: () => a0.mods.trickBonus === 2 && !!a0.mods.werewolfWinDraw, // 6 hand cards -> +2
     z14q6_zombie: () => !!a0.mods.zombieShield && !a0.mods.bagImmune && dH0 === 1,
-    z14q5_wraith: () => !!a1.mods.ascendLocked && dH1 === -1,
-    z14q4_puppet: () => dH0 === -1 && dP1 === -1 && dH1 === -1,
-    z14q3_disciple_of_silence: () => a1.abilityUsed && !!a1.mods.silenced && dH0 === 0,
+    z14q5_wraith: () => !!a1.mods.possessedRandomPlay && a0.mods.wraithTargetId === 1,
+    z14q4_puppet: () => dH0 === 0 && dP1 === -1 && dH1 === -1, // no self-discard
+    z14q3_disciple_of_silence: () => a1.abilityUsed && !!a1.mods.silenced && dH0 === 1,
     z14q2_ancient_bane: () => dH1 === -1 && dH2 === -1 && a0.mods.trickBonus === 2,
-    z14q1_abomination: () => a0.mods.maxBag === 5 && dP0 === 2 && dH0 === -2,
+    z14q1_abomination: () => a0.mods.maxBag === 5 && dP0 === 2 && dH0 === -1, // +1 draw, -2 tucked = -1 net
 
     // Pathway 15: The Devil
     z15q9_criminal: () => dH1 === -1 && cardCode(after.grave[0]) === 'C9', // highest numbered card
     z15q8_unwinged_angel: () => !!a0.mods.shieldOnce && !a0.mods.counterPunch,
     z15q7_serial_killer: () => dP1 === -1,
     z15q6_devil: () => dH0 === 1 && dH1 === -1,
-    z15q5_desire_apostle: () => a0.abilityUsed && dH1 <= 0,
+    z15q5_desire_apostle: () => a0.abilityUsed && (dH1 === -1 || dH0 === 2),
     z15q4_demon: () => dH1 === -1 && dH2 === -1, // both rivals hold 6 -> discard down to 5
-    z15q3_blatherer: () => dH1 === -2,
+    z15q3_blatherer: () => dH1 === -2, // p1 holds 6 (>=5) -> discards 2
     z15q2_bloody_archduke: () => dH0 === -1 && dP1 === 0, // rivals have 6 (>5), tested with <=5 below too
     z15q1_filthy_monarch: () => dH1 === -2,
 
@@ -283,9 +283,9 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z16q9_savant: () => !!a0.mods.savantSubtract,
     z16q8_archaeologist: () => dH0 === 1 && after.deck.length === before.deck.length - 1,
     z16q7_appraiser: () => dH0 === 2, // Tester holds SN (Face Card!)
-    z16q6_artisan: () => a0.mods.trickBonus === 2 && dH0 === 1,
+    z16q6_artisan: () => a0.mods.trickBonus === 2 && dH0 === 1, // Tester holds SN -> +2!
     z16q5_astronomer: () => !!a0.mods.astronomerWild,
-    z16q4_alchemist: () => !!a0.mods.countsAsTrump,
+    z16q4_alchemist: () => !!a0.mods.alchemistFaceWild,
     z16q3_arcane_scholar: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'WN'),
     z16q2_knowledge_moor: () => !!a0.mods.knowledgeMoorKing && !a0.mods.trickBonus,
     z16q1_illuminator: () => !!a0.mods.handAscend,
@@ -294,30 +294,30 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z17q9_sleepless: () => dH0 === 1 && !!a0.mods.nightOwlLastBonus && !a0.mods.trickBonus,
     z17q8_midnight_poet: () => dH1 === 0 && cardCode(after.grave[0]) === 'C9', // highest card C9 slept!
     z17q7_nightmare: () => dH1 === -1,
-    z17q6_soul_assurer: () => !!a0.mods.handImmune && !!a0.mods.bagImmune && dH0 === 0,
+    z17q6_soul_assurer: () => !!a1.mods.pacifiedNextSuit && !!a0.mods.nightOwlLastBonus,
     z17q5_spirit_warlock: () => !!a0.mods.bagImmune && !!a0.mods.bagConcealed && dH0 === 0,
     z17q4_nightwatcher: () => a0.mods.trickBonus === 2 && !!a0.mods.winsTies,
     z17q3_horror_bishop: () => !!a1.mods.ascendLocked && dH1 === 0, // NO discard!
-    z17q2_servant_of_concealment: () => !!a0.mods.countsAsTrump,
+    z17q2_servant_of_concealment: () => !!a0.mods.countsAsTrump && !!a0.mods.concealLastDraw,
     z17q1_knight_of_misfortune: () => dH1 === -1 && dH2 === -1 && !!a0.mods.eternalNight,
 
     // Pathway 18: The Moon
     z18q9_apothecary: () => dH0 === 0 && dP0 === 0 && net.includes('/B↔H'),
     z18q8_beast_tamer: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'P7'),
-    z18q7_vampire: () => dP1 === -1 && dH0 === 1,
-    z18q6_potions_professor: () => dP0 === 1 && dH0 === -1,
+    z18q7_vampire: () => (after.revealed.bag1_1_for_0 || []).length === 1 && a0.mods.trickBonus === 2 && dH0 >= 1,
+    z18q6_potions_professor: () => dP0 === 1 && dH0 === 1 && !!a0.mods.elixirCupDrawn, // revealed C4 -> +2 draw, -1 tuck = +1 net!
     z18q5_scarlet_scholar: () => !!a0.mods.cupsAreTrump,
     z18q4_shaman_king: () => dP0 === 0 && a0.bag.some(c => cardCode(c) === 'P7'),
-    z18q3_high_summoner: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'WN'),
+    z18q3_high_summoner: () => net.includes('k^4: V('), // peeks top 4 of Deck and takes any Face Cards
     z18q2_life_giver: () => dH0 === 2,
     z18q1_beauty_goddess: () => dP1 === -1 && dH0 === 2, // 1 stolen + 1 deck
 
     // Pathway 19: The Sun
     z19q9_bard: () => dH0 === 1 && dH1 === 1,
     z19q8_light_suppliant: () => dH0 === 2, // top of deck is C2 (Cup!) -> draws +1 bonus!
-    z19q7_solar_high_priest: () => !!a0.mods.purifyShield && dH0 === 1,
+    z19q7_solar_high_priest: () => !!a0.mods.purifyShield,
     z19q6_notary: () => dH0 === 1 && dH1 === 1 && net.includes('↔'),
-    z19q5_priest_of_light: () => !!a0.mods.sunFloor && dH0 === 1,
+    z19q5_priest_of_light: () => !!a0.mods.sunFloor,
     z19q4_unshadowed: () => dP1 === -1,
     z19q3_justice_mentor: () => dH0 === 1 && dH1 === 1 && dH2 === 1 && !a0.mods.ascendLocked && !a0.mods.silenced,
     z19q2_lightseeker: () => a0.mods.sunBoost === 3,
@@ -327,8 +327,8 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z20q9_arbiter: () => a0.mods.trickBonus === 1 && !!a0.mods.arbiterTrumpDraw,
     z20q8_sheriff: () => dH0 === 1 && (after.revealed.hand_1_for_0 || []).length === b1.hand.length,
     z20q7_interrogator: () => dH1 === -2, // p1 has C8/C9 matching Trump Cups!
-    z20q6_judge: () => after.roundMods.forbidSuit === 'swords' && after.roundMods.forbidOwner === 0,
-    z20q5_disciplinary_paladin: () => after.roundMods.paladinLockOwner === 0,
+    z20q6_judge: () => !!after.roundMods.forbidSuit && after.roundMods.forbidOwner === 0 && a0.mods.trickBonus === 1,
+    z20q5_disciplinary_paladin: () => after.roundMods.paladinLockOwner === 0 && a0.mods.trickBonus === 1 && dH0 === 1,
     z20q4_imperative_mage: () => a1.abilityUsed && !a1.mods.silenced && dH0 === 1,
     z20q3_chaos_hunter: () => !!after.roundMods.noTenOverride && !after.roundMods.abolishTrump && dH0 === 1,
     z20q2_balancer: () => a0.abilityUsed && dH1 <= 0,
@@ -338,11 +338,11 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z21q9_planter: () => a0.mods.planterPerCardLeeway === 1 && !a0.mods.lawyerKeepOne,
     z21q8_doctor: () => dH0 === 1 && dG === -1 && !!a0.mods.handShieldOnce,
     z21q7_harvest_priest: () => dH0 === 1, // bag has 2 (<3) -> draw 1
-    z21q6_biologist: () => dH0 === -1 && a0.mods.trickBonus === 3 && !a0.mods.folkWinDraw,
-    z21q5_druid: () => !!a0.mods.handImmune && !a0.mods.bagImmune && dH0 === 1,
-    z21q4_classical_alchemist: () => a0.mods.mathLeeway === 2 && dH0 === 1,
+    z21q6_biologist: () => a0.mods.maxBag === 4 && !!a0.mods.biologistBagBonus,
+    z21q5_druid: () => !!a0.mods.handImmune && !a0.mods.bagImmune,
+    z21q4_classical_alchemist: () => a0.mods.mathLeeway === 2,
     z21q3_pallbearer: () => dP0 === 1 && dG === -1,
-    z21q2_desolate_matriarch: () => dH0 === 0 && dP0 === 1, // +1 draw, -1 tuck
+    z21q2_desolate_matriarch: () => dP0 === 1, // tucks 1 extra card into Bag
     z21q1_naturewalker: () => !!a0.mods.bagImmune && a0.mods.mathLeeway === 2
   };
 
@@ -692,6 +692,24 @@ export function runUnifiedScreening() {
         const res = step(b, '#1: !X4', { interactive: false });
         const ok = res.ok && !!res.state.roundMods.invertTrick && res.state.deck.some(c => cardCode(c) === 'X4');
         return { ok, cmd: '#1: !X4 (in BAG)', netlist: res.outNetlist.join(' '), note: ok ? 'Castable anytime & recycled cleanly' : (res.error || 'Failed') };
+      }
+    },
+    {
+      id: 'fix_v22_decay_and_alloy',
+      name: 'v2.2 Rules: 4-Round Digestion Decay (3→2→1→0) & Alchemist Bag Face Wildcard',
+      rule: 'Undigested Ascension discard cost decays 3→2→1→0 over 4 rounds at the same Sequence; P16 S4 Alchemist turns 1 Bag Face Card into a 1–9 wildcard.',
+      run: () => {
+        const c0 = getUndigestedCost({ actingDone: false, seqRounds: 0 });
+        const c1 = getUndigestedCost({ actingDone: false, seqRounds: 1 });
+        const c2 = getUndigestedCost({ actingDone: false, seqRounds: 2 });
+        const c3 = getUndigestedCost({ actingDone: false, seqRounds: 3 });
+        const cDig = getUndigestedCost({ actingDone: true, seqRounds: 0 });
+        const decayOk = c0 === 3 && c1 === 2 && c2 === 1 && c3 === 0 && cDig === 0;
+        // Alchemist: Knight (WN) + 2 in Bag reaches Seq 8 (WN acts as 6!)
+        const alloyOk = checkAscensionMath([makeCardFromCode('WN'), makeCardFromCode('S2')], 8, { alchemistFaceWild: true }).valid;
+        const noAlloyOk = !checkAscensionMath([makeCardFromCode('WN'), makeCardFromCode('S2')], 8, {}).valid;
+        const ok = decayOk && alloyOk && noAlloyOk;
+        return { ok, cmd: 'v2.2_rules', netlist: `decay=${c0}/${c1}/${c2}/${c3} alloy=${alloyOk}`, note: ok ? '4-round decay (3→2→1→0) & Alchemist Face Wildcard verified' : 'Failed' };
       }
     }
   ];

@@ -6,7 +6,7 @@ import {
 import { PATHWAYS, SUITS, SUIT_META, ROMAN, TARGETED_ABILITY_TAGS, getCardSuit } from '../data/constants.js';
 import { cardCode, cardShortName, isNumberCard } from '../utils/cards.js';
 import { instantCastCode, abilityCastCode, pCode, fogNetlistAction, boardState, roundKeyFromHeader } from '../utils/netlist.js';
-import { checkAscensionMath, findValidAscensionSubset, getHandLimit, evaluateTrickWinner } from '../utils/rules.js';
+import { checkAscensionMath, findValidAscensionSubset, getHandLimit, getUndigestedCost, evaluateTrickWinner } from '../utils/rules.js';
 import { sfx } from '../audio/sfx.js';
 import { SuitIcon } from './SuitIcon.jsx';
 import { TarotCard } from './TarotCard.jsx';
@@ -458,9 +458,15 @@ export function PlayingScreen({
                   <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold flex items-center gap-1 ${
                     human.actingDone
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                      : getUndigestedCost(human) === 0
+                        ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                        : 'bg-slate-800 text-slate-400 border border-slate-700'
                   }`}>
-                    {human.actingDone ? <><CheckCircle2 className="w-3 h-3" /> Potion Digested (+1 Draw)</> : 'Undigested (-3 Hand Penalty)'}
+                    {human.actingDone
+                      ? <><CheckCircle2 className="w-3 h-3" /> Potion Digested (+1 Draw)</>
+                      : getUndigestedCost(human) === 0
+                        ? 'Gradually Settled (Free Ascend)'
+                        : `Undigested (-${getUndigestedCost(human)} Hand Cost)`}
                   </span>
                 </div>
                 <div className="text-xs text-slate-300">
@@ -1485,10 +1491,12 @@ export function PlayingScreen({
 
             <div className="text-xs text-slate-300 space-y-1">
               <div>Select numbered cards from your {human.mods.handAscend ? 'Bag or Hand' : 'Bag'} adding up to <span className="text-amber-300 font-bold text-sm">{human.seq}</span>.</div>
-              <div className={human.actingDone ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
+              <div className={human.actingDone ? 'text-emerald-300 font-semibold' : getUndigestedCost(human) === 0 ? 'text-sky-300 font-semibold' : 'text-rose-300 font-semibold'}>
                 {human.actingDone
                   ? '✓ Potion Digested: Safe Ascension (+1 Bonus Draw)!'
-                  : '⚠ Potion Undigested: Reckless Ascension will force you to discard 3 Hand cards!'}
+                  : getUndigestedCost(human) === 0
+                    ? '✓ Gradually Settled (Round 4+ at Seq): Safe Free Ascension (0 discards, no bonus draw).'
+                    : `⚠ Potion Undigested: Reckless Ascension will cost ${getUndigestedCost(human)} Hand card(s) (decays -1/round to Free on Round 4).`}
               </div>
             </div>
 

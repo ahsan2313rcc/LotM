@@ -12,10 +12,11 @@
  */
 import { PATHWAYS, SUITS, getCardSuit } from '../data/constants.js';
 import { cardCode, isFaceCard } from '../utils/cards.js';
-import { checkAscensionMath, findValidAscensionSubset, evaluateTrickWinner } from '../utils/rules.js';
+import { checkAscensionMath, findValidAscensionSubset, evaluateTrickWinner, getUndigestedCost } from '../utils/rules.js';
 import { NN_HIGH_VAL_ABILITY_TAGS } from '../ai/features.js';
 import { scoreDraftCard, scoreTuckCard, scoreTrickCard } from '../ai/browserRL/heuristicScore.js';
 import { createInitialState, stateToNetlist, getActiveOpponents } from './state.js';
+import { wouldTrickWinDigest } from './acting.js';
 import { getLegalCommands } from './protocol.js';
 import { step } from './engine.js';
 
@@ -126,34 +127,7 @@ const BAG_VELOCITY_MAJORS = new Set([9, 10, 11, 17, 19]);
  * Check if winning the current Trick (optionally with `card`) directly digests `pl`'s Acting Condition!
  */
 function trickWinDigests(pl, card) {
-  if (!pl || pl.actingDone) return false;
-  const p = pl.pathwayId;
-  const q = pl.seq;
-  if (p === 2 && q === 8) return !!card && (card.suit === 'wands' || card.suit === 'cups');
-  if (p === 4 && q === 6) return !!card && card.type === 'minor' && card.rank <= 4;
-  if (p === 18 && q === 5) return !!card && card.suit === 'cups';
-  return (
-    (p === 0 && (q === 7 || q === 3 || q === 2 || q === 1)) ||
-    (p === 1 && (q === 4 || q === 3 || q === 1)) ||
-    (p === 2 && q === 3) ||
-    (p === 3 && (q === 9 || q === 1)) ||
-    (p === 4 && (q === 3 || q === 1)) ||
-    (p === 5 && (q === 9 || q === 8 || q === 6 || q === 2 || q === 1)) ||
-    (p === 6 && q === 3) ||
-    (p === 7 && (q === 5 || q === 4 || q === 3 || q === 2)) ||
-    (p === 8 && (q === 2 || q === 1)) ||
-    (p === 9 && (q === 4 || (q === 1 && !!pl.mods?.addedDeckToBag))) ||
-    (p === 10 && (q === 7 || q === 1)) ||
-    (p === 11 && q === 3) ||
-    (p === 12 && q === 2 && !!pl.mods?.degenerateTen) ||
-    (p === 13 && q === 2) ||
-    (p === 14 && (q === 7 || q === 3 || q === 2)) ||
-    (p === 16 && (q === 4 || q === 1)) ||
-    (p === 17 && (q === 6 || q === 4 || q === 2 || q === 1)) ||
-    (p === 19 && (q === 2 || q === 1)) ||
-    (p === 20 && (q === 4 || q === 3 || q === 1)) ||
-    (p === 21 && (q === 6 || q === 1))
-  );
+  return wouldTrickWinDigest(pl, card);
 }
 
 /**
@@ -654,10 +628,8 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
           } else if (depth >= 6) {
             const bagSum = pl.bag.reduce((s, x) => s + (x.type === 'minor' && x.rank <= 9 ? x.rank : 0), 0);
             const isLastSlot = pl.bag.length >= maxP - 1;
-            const prisonerHold = !pl.actingDone && pl.pathwayId === 14 && pl.seq === 9 && pl.bag.length >= 1;
             if (c.rank === pl.seq) score = 130;
             else if (c.rank === 10) score = 122;
-            else if (prisonerHold) score = -25;
             else if (c.rank < pl.seq && !isLastSlot) {
               const newSum = bagSum + c.rank;
               if (newSum < pl.seq) {
@@ -1038,26 +1010,29 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
           }
         }
         const efficiency = depth >= 5 ? (-usedCodes.length * 2 - tensUsed * 18 - (depth >= 6 ? acesUsed * 16 + lowKeysUsed * 6 : 0) + remainBonus) : 0;
+        const uCost = getUndigestedCost(pl); // 4-Round Gradual Decay: 3 -> 2 -> 1 -> 0 (Free!)
         if (pl.seq === 1) score = 400 + efficiency;
         else if (pl.actingDone) score = 260 + efficiency;
+        else if (uCost === 0) score = 245 + efficiency; // 4th round on same Seq: FREE!
         else if (depth === 2) score = 70;
         else if (depth >= 6) {
-          // D6: Always ascend when hand >= 4 (ZERO Mental Break!), OR already skipping next turn (FREE!),
-          // OR hand === 0 (already Mental Breaking!), OR nextSeq already preloaded in Bag (2-for-1 tempo!)
-          if (pl.hand.length >= 4) score = 190 + efficiency;
+          // D6: Always ascend cleanly with ZERO Mental Break (hand >= uCost + 1), OR already skipping next turn,
+          // OR hand === 0, OR nextSeq already preloaded in Bag!
+          if (pl.hand.length >= uCost + 1) score = (uCost === 1 ? 225 : uCost === 2 ? 205 : 190) + efficiency;
           else if (pl.skipNextTurn || pl.hand.length === 0) score = 215 + efficiency;
           else if (nextSeqAlreadyInBag && pl.hand.length <= 2) score = 175 + efficiency;
           else if (pl.hand.length === 1) score = 165 + efficiency;
           else if (opps.some(o => o.seq <= 2)) score = 135 + efficiency;
           else score = 32 + efficiency;
-        } else if (pl.hand.length >= 4 || pl.seq <= 3 || opps.some(o => o.seq < pl.seq)) score = 95 + efficiency;
-        else if (pl.hand.length >= 3 && depth >= 4) score = 66 + efficiency;
+        } else if (pl.hand.length >= uCost + 1 || pl.seq <= 3 || opps.some(o => o.seq < pl.seq)) score = 95 + efficiency;
+        else if (pl.hand.length >= uCost && depth >= 4) score = 66 + efficiency;
         else score = 18 + efficiency;
       } else if (opt.category === 'chaos' && depth >= 6) {
         const m = opt.cmd.match(/!X(\d+)(?:\(#(\d+)\))?/);
         const cid = m ? Number(m[1]) : 0;
+        const uCost = getUndigestedCost(pl);
         if (cid === 19 && (!bagAlreadyValid || pl.bag.length < maxP)) score = 290;
-        else if (bagAlreadyValid && !pl.actingDone && pl.hand.length === 3 && (cid === 17 || cid === 9 || cid === 10 || (cid === 11 && opps.some(o => o.hand.length >= pl.hand.length)))) score = 280;
+        else if (bagAlreadyValid && !pl.actingDone && uCost > 0 && pl.hand.length === uCost && (cid === 17 || cid === 9 || cid === 10 || (cid === 11 && opps.some(o => o.hand.length >= pl.hand.length)))) score = 280;
         else score = 5;
       } else if (opt.category === 'phase') {
         score = 50;

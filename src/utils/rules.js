@@ -5,10 +5,14 @@ function checkAscensionMath(cards, targetSeq, mods = {}) {
   if (!cards || cards.length === 0) return { valid: false, sum: 0 };
   const nums = [];
   let wildAces = 0;
+  let alchemistUsed = false;
   for (const c of cards) {
     if (c.type !== 'minor') return { valid: false, sum: 0 };
     if (c.rank === 10 || (c.rank === 1 && mods.astronomerWild)) {
       wildAces++; // 10 acts as a Wildcard (any numeric value 1..9) in Bag Ascension!
+    } else if (c.rank >= 11 && c.rank <= 14 && mods.alchemistFaceWild && !alchemistUsed) {
+      wildAces++; // Alchemist (P16S4): 1 Face Card in Bag acts as a Wildcard (1..9)!
+      alchemistUsed = true;
     } else if (c.rank >= 1 && c.rank <= 9) {
       nums.push(c.rank);
     } else {
@@ -58,6 +62,13 @@ function findValidAscensionSubset(cards, targetSeq, mods = {}) {
 // [{ playerId, card, effValue, effSuit, isTenOverride, countsAsTrump, countsAsLead, faceCanWin, faceWinValue, astronomerTenAsAce, winsTies }]
 function evaluateTrickWinner(plays, trumpCard, roundMods = {}) {
   if (!plays || plays.length === 0) return null;
+
+  // Wisdom Angel (P9S2) Omniscient Insight: if predicted opponent plays the named suit, Wisdom Angel wins the trick!
+  if (roundMods.wisdomWinnerId != null) {
+    const forcedWin = plays.find(p => p.playerId === roundMods.wisdomWinnerId);
+    if (forcedWin) return forcedWin;
+  }
+
   const leadPlay = plays[0];
   const leadSuit = leadPlay.effSuit;
 
@@ -135,6 +146,19 @@ function evaluateTrickWinner(plays, trumpCard, roundMods = {}) {
   return best;
 }
 
+/**
+ * 4-Round Gradual Digestion Decay:
+ *   - Digested (actingDone = true): 0 discard cost (+1 bonus draw on Ascension!)
+ *   - Round 1 at new Sequence (seqRounds = 0): 3 discards
+ *   - Round 2 at same Sequence (seqRounds = 1): 2 discards
+ *   - Round 3 at same Sequence (seqRounds = 2): 1 discard
+ *   - Round 4+ at same Sequence (seqRounds >= 3): 0 discards (Free!)
+ */
+function getUndigestedCost(player) {
+  if (!player || player.actingDone) return 0;
+  return Math.max(0, 3 - (player.seqRounds || 0));
+}
+
 
 // ============================================================================
 // 3B. HAND LIMIT, RECAST COST & SELF-LEARNING NEURAL NETWORK (RL) ENGINE
@@ -156,5 +180,6 @@ export {
   checkAscensionMath,
   findValidAscensionSubset,
   evaluateTrickWinner,
+  getUndigestedCost,
   getHandLimit
 };

@@ -18,6 +18,7 @@ import {
   isCardExiled
 } from './state.js';
 import { applyHandDiscard } from './suits.js';
+import { evaluatePlayerActing } from './acting.js';
 
 function pickBestTuckIdx(player) {
   let bestIdx = -1;
@@ -472,16 +473,9 @@ export function executeChaosEvent(state, {
 
   handler(state, { actor, majorCard, target, asTrick, interactive, tokens });
 
-  // Acting triggers for Chaos Event resolution
-  if (actor.pathwayId === 2 && (actor.seq === 5 || actor.seq === 4 || actor.seq === 1)) {
-    markDigested(state, actor, 'Resolved a Major Arcana Chaos Event', tokens);
-  }
-  if (actor.pathwayId === 12 && actor.seq === 1) {
-    markDigested(state, actor, 'Resolved a Major Arcana Chaos Event', tokens);
-  }
-  if (actor.pathwayId === 0 && actor.seq === 1) {
-    markDigested(state, actor, 'Resolved a Chaos Event', tokens);
-  }
+  // Track Chaos resolution & check centralized Acting conditions
+  actor.mods.playedChaos = true;
+  evaluatePlayerActing(state, actor, 'CHAOS', {}, tokens);
 
   // Grave Recycle Rule: Major Arcana + top X cards of Grave -> bottom of Deck
   const recycleCount = actor.mods?.skipRecycle ? 0 : cid;
@@ -491,8 +485,8 @@ export function executeChaosEvent(state, {
     if (p.pathwayId === 13 && p.seq === 6 && recycled.length > 0) {
       const hCard = recycled.shift();
       p.hand.push(hCard);
+      p.mods.pulledFromGrave = true;
       tokens.push(`${pCode(p.id)}: +${cardCode(hCard)}g`);
-      markDigested(state, p, 'Harvested a card during Major Arcana Grave Recycle', tokens);
     }
   }
   state.deck.push(majorCard, ...recycled);

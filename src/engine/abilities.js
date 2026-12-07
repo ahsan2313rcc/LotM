@@ -84,6 +84,7 @@ export function executeSequenceAbility(state, {
       tokens.push(`${pCode(actor.id)}: -${cardCode(paid)} (sanity)`);
     }
     actor.abilityUsed = true;
+    actor.mods.usedAbil = true;
     actor.abilityCastsThisSeq = (actor.abilityCastsThisSeq || 0) + 1;
   }
 

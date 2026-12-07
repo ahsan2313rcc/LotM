@@ -8,27 +8,28 @@
  * through this exact same engine and Netlist protocol!
  */
 import { PATHWAYS, getCardSuit, COPY_ABILITY_TAGS, TARGETED_ABILITY_TAGS } from '../data/constants.js';
-import { cardCode, suitCode, isFaceCard } from '../utils/cards.js';
-import { checkAscensionMath, evaluateTrickWinner, getHandLimit } from '../utils/rules.js';
+import { cardCode, suitCode, isFaceCard, isNumberCard } from '../utils/cards.js';
+import { checkAscensionMath, evaluateTrickWinner, getUndigestedCost, getHandLimit } from '../utils/rules.js';
 import { pCode, instantCastCode, abilityCastCode, boardState, formatSpentBagCodes } from '../utils/netlist.js';
 import {
   cloneState,
   createInitialState,
   drawFromDeck,
   drawForPlayer,
-  markDigested,
   getActiveOpponents,
   resolveTarget,
   removeCardFromZone,
   pickWorstCardIdx,
   randInt,
   isCardExiled,
-  makeCardFromCode
+  makeCardFromCode,
+  trackGainedCards
 } from './state.js';
 import { face_king, face_knight, face_queen } from './faces.js';
 import { resolveSuitAction, applyBagAttack, applyHandDiscard } from './suits.js';
 import { executeChaosEvent, enqueuePending } from './chaos.js';
 import { executeSequenceAbility } from './abilities.js';
+import { evaluatePlayerActing, evaluateEndOfRoundActing } from './acting.js';
 import { parseCommand, getLegalCommands } from './protocol.js';
 
 function appendOut(state, outLines, line) {
@@ -100,17 +101,36 @@ function skipEmptyTrickPlayers(state, outLines) {
 
 function finishTrick(state, outLines) {
   const tokens = [];
+
+  // Frenzied Mage (P4S3) Distort Values: swap numeric trick value between actor and target!
+  for (const pl of state.players) {
+    if (pl.mods?.distortSwapTargetId != null) {
+      const myPlay = state.trickPlays.find(tp => tp.playerId === pl.id);
+      const tgtPlay = state.trickPlays.find(tp => tp.playerId === pl.mods.distortSwapTargetId);
+      if (myPlay && tgtPlay) {
+        const tmp = myPlay.effValue;
+        myPlay.effValue = tgtPlay.effValue;
+        tgtPlay.effValue = tmp;
+        tokens.push(`${pCode(pl.id)}↔${pCode(tgtPlay.playerId)}(val:${myPlay.effValue}↔${tgtPlay.effValue})`);
+      }
+    }
+  }
+
+  // Wisdom Angel (P9S2) Omniscient Insight: if target opponent played the predicted suit, Wisdom Angel wins!
+  for (const pl of state.players) {
+    if (pl.mods?.wisdomPredictSuit && pl.mods?.wisdomTargetId != null) {
+      const tgtPlay = state.trickPlays.find(tp => tp.playerId === pl.mods.wisdomTargetId);
+      if (tgtPlay && (tgtPlay.effSuit === pl.mods.wisdomPredictSuit || getCardSuit(tgtPlay.card) === pl.mods.wisdomPredictSuit)) {
+        state.roundMods.wisdomWinnerId = pl.id;
+        tokens.push(`${pCode(pl.id)}: wisdomWin(${pl.mods.wisdomPredictSuit})`);
+      }
+    }
+  }
+
   const winPlay = evaluateTrickWinner(state.trickPlays, state.trumpCard, state.roundMods);
   state.trickWinnerId = winPlay ? winPlay.playerId : (state.trickOrder[0] ?? 0);
   const winner = state.players[state.trickWinnerId];
-
-  // Parasite (P6S4): draw 1 extra card when trick resolves!
-  for (const pl of state.players) {
-    if (pl.mods?.parasiteTrickDraw) {
-      pl.mods.parasiteTrickDraw = false;
-      drawForPlayer(state, pl, 1, tokens);
-    }
-  }
+  if (winner) winner.mods.wonTrick = true;
 
   // War Bishop (P7S3) War penalty on trick losers
   if (state.roundMods.warDeclared) {
@@ -131,12 +151,48 @@ function finishTrick(state, outLines) {
     }
   }
 
-  // Eternal Night (P17S1) & Folk of Rage (P5S8) win draws
-  if (winner?.mods?.eternalNight) {
-    drawForPlayer(state, winner, 2, tokens);
+  // Trick-win ability payoffs
+  if (winner?.mods?.eternalNight) drawForPlayer(state, winner, 2, tokens);
+  if (winner?.mods?.folkWinDraw) drawForPlayer(state, winner, 1, tokens);
+  if (winner?.mods?.parasiteWinDraw) drawForPlayer(state, winner, 1, tokens);
+  if (winner?.mods?.entropyWinDraw) drawForPlayer(state, winner, 1, tokens);
+  if (winner?.mods?.warriorWinDraw) drawForPlayer(state, winner, 1, tokens);
+  if (winner?.mods?.werewolfWinDraw) drawForPlayer(state, winner, 1, tokens);
+
+  // Sea King (P5S3) Lightning Sovereign: if you win the trick, destroy 1 rival Bag card!
+  if (winner?.mods?.seaKingWinDestroyBag) {
+    const opp = getActiveOpponents(state, winner.id).find(o => o.bag.length > 0) || getActiveOpponents(state, winner.id)[0];
+    if (opp) applyBagAttack(state, { actor: winner, target: opp, count: 1, autoResolveInterrupts: true, tokens });
   }
-  if (winner?.mods?.folkWinDraw) {
-    drawForPlayer(state, winner, 1, tokens);
+
+  // Dream Weaver (P11S3) & Wraith (P14S5) loser triggers
+  for (const pl of state.players) {
+    if (pl.mods?.dreamWeaverTargetId != null && winner && pl.mods.dreamWeaverTargetId !== winner.id) {
+      pl.mods.dreamWeaverLostTarget = true;
+    }
+    if (pl.mods?.wraithTargetId != null && winner && pl.mods.wraithTargetId !== winner.id) {
+      pl.mods.wraithTargetLost = true;
+      drawForPlayer(state, pl, 1, tokens);
+    }
+  }
+
+  // Author (P11S1) Reasonable Development: if predicted winner comes true, tuck Trump Card directly into Bag!
+  for (const pl of state.players) {
+    if (pl.mods?.authorPredictedWinnerId != null && winner && pl.mods.authorPredictedWinnerId === winner.id) {
+      pl.mods.authorScriptTrue = true;
+      if (state.trumpCard) {
+        const tc = state.trumpCard;
+        const maxP = pl.mods?.maxBag || 3;
+        if (pl.bag.length < maxP) {
+          pl.bag.push(tc);
+          tokens.push(`${pCode(pl.id)}: authorTuck(+/${cardCode(tc)})`);
+        } else {
+          pl.hand.push(tc);
+          tokens.push(`${pCode(pl.id)}: authorTake(+${cardCode(tc)})`);
+        }
+        state.trumpCard = drawFromDeck(state, 1)[0] || null;
+      }
+    }
   }
 
   // Strength S9 Warrior: if you lose a trick, take winning card into Hand
@@ -165,32 +221,9 @@ function finishTrick(state, outLines) {
     }
   }
 
-  // Win-based Acting checks (complete parity — includes Prophet P9S4, Omniscient Eye P9S1, Death Consul P13S2!)
-  if (winner && winPlay) {
-    const w = winner;
-    if (w.pathwayId === 0 && (w.seq === 7 || w.seq === 3 || w.seq === 2 || w.seq === 1)) markDigested(state, w, 'Won the trick', tokens);
-    if (w.pathwayId === 1 && (w.seq === 4 || w.seq === 3 || w.seq === 1)) markDigested(state, w, 'Won the trick', tokens);
-    if (w.pathwayId === 2 && w.seq === 8 && (winPlay.card.suit === 'wands' || winPlay.card.suit === 'cups')) markDigested(state, w, 'Won trick with Wand/Cup', tokens);
-    if (w.pathwayId === 2 && w.seq === 3) markDigested(state, w, 'Won trick after Clairvoyance', tokens);
-    if (w.pathwayId === 3 && (w.seq === 9 || w.seq === 1)) markDigested(state, w, 'Won the trick', tokens);
-    if (w.pathwayId === 4 && w.seq === 6 && winPlay.card.rank <= 4) markDigested(state, w, 'Won trick with card ≤4', tokens);
-    if (w.pathwayId === 4 && (w.seq === 3 || w.seq === 1)) markDigested(state, w, 'Won distorted trick', tokens);
-    if (w.pathwayId === 5 && (w.seq === 9 || w.seq === 8 || w.seq === 6 || w.seq === 2 || w.seq === 1)) markDigested(state, w, 'Dominated the trick', tokens);
-    if (w.pathwayId === 6 && w.seq === 3) markDigested(state, w, 'Won trick after Swap Fate', tokens);
-    if (w.pathwayId === 7 && (w.seq === 5 || w.seq === 4 || w.seq === 3 || w.seq === 2)) markDigested(state, w, 'Won trick in Warfare', tokens);
-    if (w.pathwayId === 8 && (w.seq === 2 || w.seq === 1)) markDigested(state, w, 'Won trick with Twilight dominance', tokens);
-    if (w.pathwayId === 9 && (w.seq === 4 || (w.seq === 1 && w.mods?.addedDeckToBag))) markDigested(state, w, 'Won trick with Hermit foresight', tokens);
-    if (w.pathwayId === 10 && (w.seq === 7 || w.seq === 1)) markDigested(state, w, 'Won the trick', tokens);
-    if (w.pathwayId === 11 && w.seq === 3) markDigested(state, w, 'Won trick after False Lead', tokens);
-    if (w.pathwayId === 12 && w.seq === 2 && w.mods?.degenerateTen) markDigested(state, w, 'Won trick after Degenerate', tokens);
-    if (w.pathwayId === 13 && w.seq === 2) markDigested(state, w, 'Won trick with Pale Decree', tokens);
-    if (w.pathwayId === 14 && (w.seq === 7 || w.seq === 3 || w.seq === 2)) markDigested(state, w, 'Won trick under Chained power', tokens);
-    if (w.pathwayId === 16 && (w.seq === 4 || w.seq === 1)) markDigested(state, w, 'Won trick with Alchemy', tokens);
-    if (w.pathwayId === 17 && (w.seq === 6 || w.seq === 4 || w.seq === 2 || w.seq === 1)) markDigested(state, w, 'Won concealed trick', tokens);
-    if (w.pathwayId === 18 && w.seq === 5 && winPlay.card.suit === 'cups') markDigested(state, w, 'Won trick with Cup', tokens);
-    if (w.pathwayId === 19 && (w.seq === 2 || w.seq === 1)) markDigested(state, w, 'Won trick with Solar power', tokens);
-    if (w.pathwayId === 20 && (w.seq === 4 || w.seq === 3 || w.seq === 1)) markDigested(state, w, 'Won trick under Order', tokens);
-    if (w.pathwayId === 21 && (w.seq === 6 || w.seq === 1)) markDigested(state, w, 'Won trick with Mother power', tokens);
+  // Centralized Trick-Win Acting Evaluation for all players!
+  for (const pl of state.players) {
+    evaluatePlayerActing(state, pl, 'TRICK_WIN', { winnerId: winner?.id, card: winPlay?.card }, tokens);
   }
 
   if (tokens.length > 0) {
@@ -201,38 +234,14 @@ function finishTrick(state, outLines) {
 }
 
 function enterAscendPhase(state, outLines) {
-  // Move remaining trick plays to Grave
   for (const tp of state.trickPlays) {
     if (!tp.absorbed) state.grave.unshift(tp.card);
   }
   state.trickPlays = [];
 
-  // End-of-trick / round Acting checks
+  // Centralized End-of-Round Acting Evaluation (all 22 pathways)
   const tokens = [];
-  const maxHand = Math.max(...state.players.map(pl => pl.hand.length));
-  for (const p of state.players) {
-    if (!p.bagLostThisRound && !p.lostCardThisRound) p.safeRoundsCount = (p.safeRoundsCount || 0) + 1;
-    if (p.pathwayId === 0 && p.seq === 8 && !p.bagLostThisRound) markDigested(state, p, 'Survived round losing 0 Bag cards', tokens);
-    if (p.pathwayId === 1 && p.seq === 5 && !p.bagLostThisRound && !p.lostCardThisRound) markDigested(state, p, 'Took 0 Hand/Bag losses', tokens);
-    if (p.pathwayId === 3 && p.seq === 4 && p.bag.length >= 2) markDigested(state, p, 'Held 2+ Bag cards', tokens);
-    if (p.pathwayId === 8 && p.seq === 6 && !p.bagLostThisRound) markDigested(state, p, 'Lost 0 Bag cards', tokens);
-    if (p.pathwayId === 8 && p.seq === 5 && p.safeRoundsCount >= 2) markDigested(state, p, 'Ended 2 rounds without Hand/Bag losses', tokens);
-    if (p.pathwayId === 10 && (p.seq === 9 || p.seq === 8)) {
-      const cnts = {};
-      for (const c of p.hand) if (c.type === 'minor' && c.rank <= 10) cnts[c.rank] = (cnts[c.rank] || 0) + 1;
-      if (Object.values(cnts).some(v => v >= 2)) markDigested(state, p, 'Held a matching Number Pair', tokens);
-    }
-    if (p.pathwayId === 11 && p.seq === 9 && !p.targetedThisRound) markDigested(state, p, 'Completed round untargeted', tokens);
-    if (p.pathwayId === 11 && p.seq === 1 && (p.hand.length >= 5 || p.bag.length >= 3)) markDigested(state, p, 'Author Coincidence', tokens);
-    if (p.pathwayId === 12 && p.seq === 7 && !p.bagLostThisRound && !p.lostCardThisRound) markDigested(state, p, 'Took 0 Hand/Bag losses', tokens);
-    if (p.pathwayId === 14 && p.seq === 9 && p.bag.length <= 1) markDigested(state, p, 'Ended round with ≤1 Bag card', tokens);
-    if (p.pathwayId === 14 && p.seq === 6 && !p.bagLostThisRound) markDigested(state, p, 'Lost 0 Bag cards', tokens);
-    if (p.pathwayId === 17 && p.seq === 5 && !p.bagLostThisRound) markDigested(state, p, 'Kept Bag untouched', tokens);
-    if (p.pathwayId === 18 && p.seq === 2 && p.hand.length >= 6) markDigested(state, p, 'Ended round with 6+ Hand cards', tokens);
-    if (p.pathwayId === 19 && p.seq === 5 && p.hand.length >= 4) markDigested(state, p, 'Ended round with 4+ Hand cards', tokens);
-    if (p.pathwayId === 20 && p.seq === 2 && p.hand.length >= maxHand) markDigested(state, p, 'Held most Hand cards', tokens);
-    if (p.pathwayId === 21 && p.seq === 9 && !p.bagLostThisRound && p.bag.length > 0) markDigested(state, p, 'Cultivated Bag untouched', tokens);
-  }
+  evaluateEndOfRoundActing(state, tokens);
   if (tokens.length > 0) appendOut(state, outLines, tokens.join(', '));
 
   state.phase = 'ASCEND';
@@ -249,7 +258,6 @@ function advanceAscendSeatOrFinishRound(state, outLines) {
     state.activeSeat = next;
     return;
   }
-  // Check if any player exceeds Hand Limit -> TRIM phase
   const overCap = state.players.find(p => p.hand.length > getHandLimit(p.seq, state.handLimitMode));
   if (overCap) {
     state.phase = 'TRIM';
@@ -260,6 +268,15 @@ function advanceAscendSeatOrFinishRound(state, outLines) {
 }
 
 function beginNextRound(state, outLines) {
+  // End-of-round deferred draws (Shadow Ascetic P12S7, Guardian P8S5, Dawn Paladin P8S6)
+  const endDrawTokens = [];
+  for (const p of state.players) {
+    if (p.mods?.shadowAsceticEndDraw) drawForPlayer(state, p, 1, endDrawTokens);
+    if (p.mods?.guardianEndDraw && !p.bagLostThisRound && !p.lostCardThisRound) drawForPlayer(state, p, 1, endDrawTokens);
+    if (p.mods?.paladinEndDraw && !p.bagLostThisRound) drawForPlayer(state, p, 1, endDrawTokens);
+  }
+  if (endDrawTokens.length > 0) appendOut(state, outLines, endDrawTokens.join(', '));
+
   appendOut(state, outLines, `A${state.round}&`);
 
   // Mental break check for 0-card hands at round end
@@ -278,6 +295,10 @@ function beginNextRound(state, outLines) {
   state.ascendDoneSeats = [];
 
   for (const p of state.players) {
+    // 4-Round Gradual Digestion Decay: increment seqRounds if player stayed at same Sequence this round
+    if (!p.ascendedThisRound && p.seq > 0) {
+      p.seqRounds = (p.seqRounds || 0) + 1;
+    }
     p.abilityUsed = false;
     p.ascendedThisRound = false;
     p.bagLostThisRound = false;
@@ -305,7 +326,6 @@ function beginNextRound(state, outLines) {
   state.phase = 'BAG';
   const active = activeSeats(state);
   if (active.length === 0) {
-    // Everyone skipped — immediately advance another round
     beginNextRound(state, outLines);
     return;
   }
@@ -337,7 +357,6 @@ function runAfterEffect(state, afterEffect, tokens) {
       if (!actor) break;
       resolveSuitAction(state, 'pentacles', { actor, target, tokens });
       if (target) resolveSuitAction(state, 'swords', { actor, target, tokens });
-      markDigested(state, actor, 'Resolved Pentacle + Sword via Warlock', tokens);
       break;
     }
     case 'GRAVE_MAJOR_PICK': {
@@ -358,6 +377,8 @@ function runAfterEffect(state, afterEffect, tokens) {
           const maj = majors[0];
           removeCardFromZone(state.grave, maj.uid);
           actor.hand.push(maj);
+          actor.mods.pulledFromGrave = true;
+          trackGainedCards(actor, maj);
           tokens.push(`${pCode(actor.id)}: +${cardCode(maj)}g`);
         }
       } else if (afterEffect.fallbackDraw > 0) {
@@ -382,6 +403,7 @@ function runAfterEffect(state, afterEffect, tokens) {
       } else {
         const c = state.grave.shift();
         actor.hand.push(c);
+        trackGainedCards(actor, c);
         tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
       }
       break;
@@ -392,26 +414,24 @@ function runAfterEffect(state, afterEffect, tokens) {
         if (k === 'trickBonusAdd') actor.mods.trickBonus = (actor.mods.trickBonus || 0) + v;
         else actor.mods[k] = v;
       }
-      if (afterEffect.markAct) markDigested(state, actor, afterEffect.markAct, tokens);
+      if (afterEffect.lowHandDraw && actor.hand.length <= afterEffect.lowHandDraw) {
+        drawForPlayer(state, actor, 1, tokens);
+      }
       break;
     }
     case 'PYRO_RESOLVE': {
       if (!actor) break;
-      let cnt = 0;
       for (const tid of afterEffect.targetIds || []) {
         const o = state.players[tid];
         if (!o) continue;
         const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: o.isHuman, autoResolveInterrupts: true, tokens });
         if (res.needsChoice) enqueuePending(state, res.needsChoice);
-        if (res.dropped > 0 || res.needsChoice) cnt++;
       }
-      if (cnt >= 1) markDigested(state, actor, 'Scorched opponents with Pyromaniac', tokens);
       break;
     }
     case 'DRAW_N': {
       if (!actor) break;
       drawForPlayer(state, actor, afterEffect.count || 1, tokens);
-      if (afterEffect.markAct) markDigested(state, actor, afterEffect.markAct, tokens);
       break;
     }
     case 'LISTENER_GRAVE_PICK': {
@@ -426,28 +446,51 @@ function runAfterEffect(state, afterEffect, tokens) {
           count: 1,
           zone: 'grave',
           candidates: cands,
-          markAct: true,
           title: 'Listener — Choose 1 Card from Top 3 of Grave'
         });
       } else {
         const picked = removeCardFromZone(state.grave, cands[0]);
         if (picked) {
           actor.hand.push(picked);
+          actor.mods.pulledFromGrave = true;
+          trackGainedCards(actor, picked);
           tokens.push(`${pCode(actor.id)}: +${cardCode(picked)}g`);
-          markDigested(state, actor, 'Pulled card from Grave after discarding', tokens);
         }
+      }
+      break;
+    }
+    case 'ROSE_BISHOP_BAG_PICK': {
+      if (!actor) break;
+      const maxP = actor.mods?.maxBag || 3;
+      if (actor.bag.length >= maxP) break;
+      const pool = state.grave.slice(0, 4).filter(isNumberCard);
+      if (pool.length === 0) break;
+      if (actor.isHuman && pool.length > 1) {
+        enqueuePending(state, {
+          type: 'CHOOSE_CARD',
+          subtype: 'GRAVE_TO_BAG',
+          seat: actor.id,
+          count: 1,
+          zone: 'grave',
+          candidates: pool.map(cardCode),
+          title: 'Rose Bishop — Choose 1 Numbered Card from Top 4 of Grave into Bag'
+        });
+      } else {
+        const pick = pool.find(c => c.rank === actor.seq || c.rank === 10 || c.rank <= actor.seq) || pool[0];
+        removeCardFromZone(state.grave, pick.uid);
+        actor.bag.push(pick);
+        actor.mods.pulledFromGrave = true;
+        tokens.push(`${pCode(actor.id)}: +/${cardCode(pick)}g`);
       }
       break;
     }
     case 'BLOOD_RITUAL_RESOLVE': {
       if (!actor) break;
-      let cnt = 0;
       for (const o of getActiveOpponents(state, actor.id)) {
         const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: o.isHuman, autoResolveInterrupts: true, tokens });
         if (res.needsChoice) enqueuePending(state, res.needsChoice);
-        if (res.dropped > 0 || res.needsChoice) cnt++;
       }
-      if (cnt >= 1) markDigested(state, actor, 'Forced opponents to discard via Blood Ritual', tokens);
+      drawForPlayer(state, actor, 1, tokens);
       break;
     }
     case 'PUPPET_RESOLVE': {
@@ -455,16 +498,13 @@ function runAfterEffect(state, afterEffect, tokens) {
       applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
       const res = applyHandDiscard(state, { actor, target, count: 1, allowHumanChoose: target.isHuman, autoResolveInterrupts: true, tokens });
       if (res.needsChoice) enqueuePending(state, res.needsChoice);
-      markDigested(state, actor, 'Triggered Puppet Curse', tokens);
       break;
     }
     case 'MASSACRE_RESOLVE': {
       if (!actor) break;
-      let hits = 0;
       for (const o of getActiveOpponents(state, actor.id)) {
-        if (o.hand.length <= 5) hits += applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens }).hits;
+        if (o.hand.length <= 5) applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens });
       }
-      if (hits > 0) markDigested(state, actor, 'Destroyed low-hand Bag(es) via Massacre', tokens);
       break;
     }
     case 'FILTHY_MONARCH_CHECK': {
@@ -477,9 +517,6 @@ function runAfterEffect(state, afterEffect, tokens) {
           actor.bag.push(tucked);
           tokens.push(`${pCode(actor.id)}: +/${cardCode(tucked)}`);
         }
-        markDigested(state, actor, 'Corrupted opponent to 0 cards', tokens);
-      } else if (target.hand.length <= 1 || target.skipNextTurn) {
-        markDigested(state, actor, 'Reduced opponent to ≤1 Hand', tokens);
       }
       break;
     }
@@ -494,6 +531,15 @@ function runAfterEffect(state, afterEffect, tokens) {
 function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptCheck = false, interactive = true, outLines }) {
   const actor = state.players[actorId];
   const target = resolveTarget(state, actorId, targetId);
+
+  // Wraith (P14S5) Possession: target must play a random card from Hand!
+  if (actor.mods?.possessedRandomPlay && actor.hand.length > 1) {
+    actor.mods.possessedRandomPlay = false;
+    card = actor.hand[randInt(state, actor.hand.length)];
+  }
+  if (actor.mods?.forcedTrickCardUid) {
+    actor.mods.forcedTrickCardUid = null;
+  }
 
   // 1. Major Arcana played directly into Trick
   if (card.type === 'major') {
@@ -524,34 +570,39 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
     return;
   }
 
+  // Effective Suit (Faceless P0S6 Disguise overrides Trick Suit AND Suit Action; Cognizer P9S3 copies Trick Suit only)
+  const disguiseSuit = actor.mods?.disguiseSuit || null;
+  const copySuit = actor.mods?.copyTrickSuit || null;
+  const effectiveTrickSuit = disguiseSuit || copySuit || card.suit;
+  const effectiveActionSuit = disguiseSuit || card.suit;
+
   // 2. Check for reactive Interrupt BEFORE resolving Sword/Wand trick play
-  const isAttackSuit = card.suit === 'swords' || card.suit === 'wands';
+  const isAttackSuit = effectiveActionSuit === 'swords' || effectiveActionSuit === 'wands';
   const canInterruptCheck = !skipInterruptCheck && interactive && target && target.isHuman && !actor.isHuman
     && isAttackSuit && !state.roundMods.cancelSuitActions && !state.roundMods.globalImmunity
-    && !actor.mods?.unblockable && !state.roundMods.spatialLock
+    && !actor.mods?.unblockable && !actor.mods?.meleeIgnoreFace && !state.roundMods.spatialLock
     && !(state.roundMods.apocalypse && state.roundMods.apocalypseOwner !== target.id)
     && !(state.roundMods.paladinLockOwner != null && target.id !== state.roundMods.paladinLockOwner);
 
   if (canInterruptCheck) {
-    const canFigurine = card.suit === 'swords' && !!target.mods?.clownFigurine && target.bag.length > 0 && target.hand.length > 0;
-    const swordHit = card.suit === 'swords' && target.bag.length > 0 && !target.mods?.bagImmune;
-    const wandHit = card.suit === 'wands' && !target.mods?.handImmune;
-    if (swordHit || wandHit || canFigurine) {
-      const knights = card.suit === 'swords' ? target.hand.filter(c => c.rank === 12).map(cardCode) : [];
-      const queens = card.suit === 'wands' ? target.hand.filter(c => c.rank === 13).map(cardCode) : [];
+    const swordHit = effectiveActionSuit === 'swords' && target.bag.length > 0 && !target.mods?.bagImmune;
+    const wandHit = effectiveActionSuit === 'wands' && !target.mods?.handImmune;
+    if (swordHit || wandHit) {
+      const knights = effectiveActionSuit === 'swords' ? target.hand.filter(c => c.rank === 12).map(cardCode) : [];
+      const queens = effectiveActionSuit === 'wands' ? target.hand.filter(c => c.rank === 13).map(cardCode) : [];
       const hasMajors = target.hand.some(c => c.type === 'major');
       const canAbility = !target.abilityUsed && target.seq > 0;
-      if (knights.length > 0 || queens.length > 0 || canFigurine || hasMajors || canAbility) {
+      if (knights.length > 0 || queens.length > 0 || hasMajors || canAbility) {
         enqueuePending(state, {
           type: 'INTERRUPT',
           source: 'trick',
           seat: target.id,
           attackerId: actorId,
-          attackType: card.suit === 'swords' ? 'sword' : 'wand',
+          attackType: effectiveActionSuit === 'swords' ? 'sword' : 'wand',
           cardCode: cardCode(card),
           knights,
           queens,
-          canFigurine
+          canFigurine: false
         });
         appendOut(state, outLines, `${pCode(actorId)}: ${cardCode(card)}(${pCode(target.id)}) [WAIT ${pCode(target.id)}:INT]`);
         return;
@@ -563,13 +614,25 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
   removeCardFromZone(actor.hand, card.uid);
   const tokens = [];
 
-  if (state.roundMods.forbidSuit && state.roundMods.forbidOwner !== actorId && card.suit === state.roundMods.forbidSuit) {
+  if (disguiseSuit) {
+    actor.mods.usedDisguiseSuit = true;
+    actor.mods.disguiseSuit = null;
+    tokens.push(`as ${suitCode(disguiseSuit)}`);
+  } else if (copySuit) {
+    actor.mods.usedCopiedSuit = true;
+    actor.mods.copyTrickSuit = null;
+    tokens.push(`suit=${suitCode(copySuit)}`);
+  }
+
+  if (state.roundMods.forbidSuit && state.roundMods.forbidOwner !== actorId && effectiveTrickSuit === state.roundMods.forbidSuit) {
     const judge = state.players[state.roundMods.forbidOwner];
     if (judge && actor.hand.length > 0) {
       const idx = pickWorstCardIdx(actor.hand, actor.seq);
       const fine = actor.hand.splice(idx, 1)[0];
       judge.hand.push(fine);
+      judge.mods.prohibitionTaxed = true;
       tokens.push(`${pCode(actorId)}>${pCode(judge.id)}(${cardCode(fine)})`);
+      evaluatePlayerActing(state, judge, 'TRICK_PLAY', {}, tokens);
     }
   }
 
@@ -578,7 +641,7 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
   const isLastPlay = state.trickPlays.length === state.trickOrder.length - 1;
   const isTrumpCardPlay = !!(
     state.trumpCard &&
-    getCardSuit(card) === getCardSuit(state.trumpCard) &&
+    effectiveTrickSuit === getCardSuit(state.trumpCard) &&
     !state.roundMods.abolishTrump &&
     !state.roundMods.noTrumpChariot
   );
@@ -589,22 +652,37 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
   else if (actor.mods?.knowledgeMoorKing && card.rank === 14) faceWinValue = 10;
 
   let effValue = card.rank <= 10 ? card.rank : (faceWinValue || 0);
+  const rawBase = effValue;
   if (actor.mods?.degenerateTen) {
-    effValue = 10; // Profane Presbyter (P12S2): turns next trick card into a Trump 10!
+    effValue = 10;
   } else if (card.rank <= 9) {
     if (actor.mods?.trickBonus) effValue = Math.min(9, effValue + actor.mods.trickBonus);
-    if (actor.mods?.nightOwlLastBonus && isLastPlay) effValue = Math.min(9, effValue + 1);
-    if (actor.mods?.wandCupBonus && (card.suit === 'wands' || card.suit === 'cups')) effValue = Math.min(9, effValue + actor.mods.wandCupBonus);
-    if (actor.mods?.sunBoost && (card.suit === 'cups' || card.suit === 'pentacles')) effValue = Math.min(9, effValue + actor.mods.sunBoost);
+    if (actor.mods?.folkLeadExtra && isLeadingPlay) effValue = Math.min(9, effValue + actor.mods.folkLeadExtra);
+    if (actor.mods?.barbarianLowBonus && card.rank <= 6) effValue = Math.min(9, effValue + actor.mods.barbarianLowBonus);
+    if (actor.mods?.nightOwlLastBonus && isLastPlay) {
+      const b = typeof actor.mods.nightOwlLastBonus === 'number' ? actor.mods.nightOwlLastBonus : 1;
+      effValue = Math.min(9, effValue + b);
+    }
+    if (actor.mods?.wandCupBonus && (effectiveTrickSuit === 'wands' || effectiveTrickSuit === 'cups')) effValue = Math.min(9, effValue + actor.mods.wandCupBonus);
+    if (actor.mods?.sunBoost && (effectiveTrickSuit === 'cups' || effectiveTrickSuit === 'pentacles')) effValue = Math.min(9, effValue + actor.mods.sunBoost);
+    // Corpse Collector (P13S9): +2 trick value when matching top Grave suit!
+    if (actor.mods?.corpseTopGraveBonus && state.grave[0] && getCardSuit(state.grave[0]) === effectiveTrickSuit) {
+      effValue = Math.min(9, effValue + actor.mods.corpseTopGraveBonus);
+      actor.mods.matchedTopGraveSuit = true;
+    }
+    // Biologist (P21S6): +1 trick value per Bag card (max +4)!
+    if (actor.mods?.biologistBagBonus && actor.bag.length > 0) {
+      effValue = Math.min(9, effValue + Math.min(4, actor.bag.length));
+    }
   }
   // The World Chaos (+3 max 10)
   if (actor.mods?.worldTrickBonus && card.rank <= 10) {
     effValue = Math.min(10, effValue + actor.mods.worldTrickBonus);
   }
   // Winner (P10S5) Jackpot (+4 max 10 if matches Trump Suit or Number)
-  if (actor.mods?.jackpotBoost && state.trumpCard && (getCardSuit(card) === getCardSuit(state.trumpCard) || (card.rank && card.rank === state.trumpCard.rank))) {
+  if (actor.mods?.jackpotBoost && state.trumpCard && (effectiveTrickSuit === getCardSuit(state.trumpCard) || (card.rank && card.rank === state.trumpCard.rank))) {
     effValue = Math.min(10, effValue + 4);
-    markDigested(state, actor, 'Hit Jackpot match with Trump', tokens);
+    actor.mods.hitJackpot = true;
   }
   if (actor.mods?.nonTrumpPenalty && !isTrumpCardPlay && effValue > 1) {
     effValue = Math.max(1, effValue - actor.mods.nonTrumpPenalty);
@@ -612,18 +690,25 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
   if (actor.mods?.trickPenalty && effValue > 1) {
     effValue = Math.max(1, effValue - actor.mods.trickPenalty);
   }
+  // Duke of Entropy (P4S2): halve target opponent's trick value (rounded down, min 1)
+  if (actor.mods?.entropyHalve && card.rank <= 10 && effValue > 1) {
+    effValue = Math.max(1, Math.floor(effValue / 2));
+  }
 
-  // Conditional lead/trump draws
+  // Conditional lead/trump/last draws
   if (actor.mods?.sailorLeadDraw && isLeadingPlay) {
     drawForPlayer(state, actor, 1, tokens);
-    markDigested(state, actor, 'Led the trick with Sea Legs', tokens);
   }
   if (actor.mods?.arbiterTrumpDraw && isTrumpCardPlay) {
     drawForPlayer(state, actor, 1, tokens);
-    markDigested(state, actor, 'Played Trump Suit under Authority', tokens);
+  }
+  if (actor.mods?.concealLastDraw && isLastPlay) {
+    drawForPlayer(state, actor, 1, tokens);
   }
 
-  const countsAsTrump = !!actor.mods?.countsAsTrump || (!!actor.mods?.cupsAreTrump && card.suit === 'cups');
+  const countsAsTrump = !!actor.mods?.countsAsTrump
+    || (!!actor.mods?.cupsAreTrump && effectiveTrickSuit === 'cups')
+    || (!!actor.mods?.seafarerLeadTrump && isLeadingPlay);
   const countsAsLead = !!actor.mods?.countsAsLead;
   const isTenOverride = card.rank === 10 || !!actor.mods?.degenerateTen;
 
@@ -631,7 +716,7 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
     playerId: actorId,
     card,
     effValue,
-    effSuit: card.suit,
+    effSuit: effectiveTrickSuit,
     isTenOverride,
     countsAsTrump,
     countsAsLead,
@@ -648,7 +733,7 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
     if (card.rank === 14 && target) {
       face_king(state, { actor, target, kingCard: card, tokens });
     }
-    const suitRes = resolveSuitAction(state, card.suit, {
+    const suitRes = resolveSuitAction(state, effectiveActionSuit, {
       actor,
       target,
       sourceCard: card,
@@ -661,16 +746,17 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
     if (suitRes?.needsChoice) enqueuePending(state, suitRes.needsChoice);
   }
 
-  // 6. Play-based Acting checks
-  if (actor.pathwayId === 4 && actor.seq === 9 && card.rank <= 6) markDigested(state, actor, 'Played a card ≤6', tokens);
-  if (actor.pathwayId === 8 && actor.seq === 9 && (card.suit === 'swords' || card.rank === 12)) markDigested(state, actor, 'Played Sword/Knight', tokens);
-  if (actor.pathwayId === 8 && actor.seq === 8 && card.rank <= 10 && card.rank >= 5) markDigested(state, actor, 'Played a card ≥5', tokens);
-  if (actor.pathwayId === 8 && actor.seq === 3 && isFaceCard(card)) markDigested(state, actor, 'Played a Face Card', tokens);
-  if (actor.pathwayId === 16 && actor.seq === 5 && (card.rank === 1 || card.rank === 10)) markDigested(state, actor, 'Played a 10 or Ace', tokens);
-  if (actor.pathwayId === 17 && actor.seq === 9 && isLastPlay) markDigested(state, actor, 'Played last in the trick', tokens);
-  if (actor.pathwayId === 20 && actor.seq === 9 && (isTrumpCardPlay || (state.trickPlays[0] && card.suit === state.trickPlays[0].effSuit))) {
-    markDigested(state, actor, 'Played Leading or Trump Suit', tokens);
-  }
+  // 6. Track play flags & run Centralized Acting evaluation!
+  actor.mods.ledTrick = actor.mods.ledTrick || isLeadingPlay;
+  actor.mods.playedLast = actor.mods.playedLast || isLastPlay;
+  actor.mods.playedSuit = effectiveTrickSuit;
+  actor.mods.playedRank = card.rank || 0;
+  actor.mods.playedFace = actor.mods.playedFace || isFaceCard(card);
+  actor.mods.playedTen = actor.mods.playedTen || (card.rank === 10);
+  actor.mods.playedBoosted = actor.mods.playedBoosted || (effValue > rawBase) || countsAsTrump;
+  actor.mods.playedTrump = actor.mods.playedTrump || isTrumpCardPlay || countsAsTrump;
+  actor.mods.playedLeadSuit = actor.mods.playedLeadSuit || (state.trickPlays[0] && effectiveTrickSuit === state.trickPlays[0].effSuit);
+  evaluatePlayerActing(state, actor, 'TRICK_PLAY', { card }, tokens);
 
   const baseVal = card.rank <= 10 ? card.rank : 0;
   const tvDelta = card.rank <= 10 ? (effValue - baseVal) : 0;
@@ -737,14 +823,12 @@ export function step(prevState, commandStr, opts = {}) {
           }
         } else if (pi.source === 'witch_burn' && attacker) {
           const res = applyBagAttack(state, { actor: attacker, target: actor, count: 1, ignoreKnight: true, autoResolveInterrupts: false, tokens });
-          if (res.hits > 0) {
-            drawForPlayer(state, attacker, 1, tokens);
-            markDigested(state, attacker, 'Burned opponent Bag card & drew 1', tokens);
-          }
+          if (res.hits > 0) drawForPlayer(state, attacker, 1, tokens);
+          evaluatePlayerActing(state, attacker, 'SUIT_ACTION', {}, tokens);
           if (tokens.length > 0) appendOut(state, outLines, tokens.join(', '));
         } else if (pi.source === 'unshadowed_spear' && attacker) {
-          const res = applyBagAttack(state, { actor: attacker, target: actor, count: 1, ignoreTraps: true, ignoreKnight: true, autoResolveInterrupts: false, tokens });
-          if (res.hits > 0) markDigested(state, attacker, 'Destroyed opponent Bag with Unshadowed Spear', tokens);
+          applyBagAttack(state, { actor: attacker, target: actor, count: 1, ignoreTraps: true, ignoreKnight: true, autoResolveInterrupts: false, tokens });
+          evaluatePlayerActing(state, attacker, 'SUIT_ACTION', {}, tokens);
           if (tokens.length > 0) appendOut(state, outLines, tokens.join(', '));
         } else if (pi.source === 'chaos_discard' || pi.source === 'ability_discard') {
           const res = applyHandDiscard(state, {
@@ -771,12 +855,12 @@ export function step(prevState, commandStr, opts = {}) {
         } else {
           face_queen(state, { defender: actor, attacker, queenCard: fc, tokens, resolveSuit: resolveSuitAction });
         }
+        actor.mods.blockedAttack = true;
+        evaluatePlayerActing(state, actor, 'BLOCK', {}, tokens);
         appendOut(state, outLines, tokens.join(', '));
-        // If this interrupted a Trick card, the attacker's card still enters the Trick (its attack was blocked!)
         if (pi.source === 'trick' && attacker) {
           const atkCard = attacker.hand.find(c => cardCode(c) === pi.cardCode);
           if (atkCard) {
-            // Temporarily shield the blocked suit hit by marking cancelSuitActions just for this play
             const prevCancel = state.roundMods.cancelSuitActions;
             state.roundMods.cancelSuitActions = true;
             resolveTrickCardPlay(state, { actorId: attacker.id, card: atkCard, targetId: actor.id, skipInterruptCheck: true, interactive, outLines });
@@ -795,8 +879,9 @@ export function step(prevState, commandStr, opts = {}) {
         actor.mods.clownFigurine = false;
         actor.bag.push(fromH);
         actor.hand.push(fromB);
+        actor.mods.blockedAttack = true;
         tokens.push(instantCastCode(actor, 'FIG', `/B↔H(${cardCode(fromB)}↔${cardCode(fromH)})`));
-        if (actor.pathwayId === 0 && actor.seq === 8) markDigested(state, actor, 'Blocked Sword via Paper Figurine', tokens);
+        evaluatePlayerActing(state, actor, 'BLOCK', {}, tokens);
         appendOut(state, outLines, tokens.join(', '));
         if (pi.source === 'trick' && attacker) {
           const atkCard = attacker.hand.find(c => cardCode(c) === pi.cardCode);
@@ -876,25 +961,103 @@ export function step(prevState, commandStr, opts = {}) {
       state.roundMods.forbidSuit = parsed.suit;
       state.roundMods.forbidOwner = actor.id;
       tokens.push(`!forbid(${suitCode(parsed.suit)})`);
-      markDigested(state, actor, `Prohibited ${parsed.suit}`, tokens);
       appendOut(state, outLines, `${pCode(actor.id)}: FORBID(${suitCode(parsed.suit)}) (${tokens.join(', ')})`);
       return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
     }
 
-    // 1E. MODE_CHOICE (Worm, Devil, Mystery Pryer, Student)
+    // 1D2. CHOOSE_SUIT (Faceless Disguise, Demon Hunter, Detective, Cognizer, Wisdom Angel)
+    if (pi.type === 'CHOOSE_SUIT' && parsed.type === 'CHOICE_SUIT') {
+      if (pi.allowedSuits?.length && !pi.allowedSuits.includes(parsed.suit)) {
+        return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Suit ${parsed.suit} not allowed.` };
+      }
+      advancePendingQueue(state);
+      const target = pi.targetId != null ? state.players[pi.targetId] : null;
+      if (pi.subtype === 'FACELESS_DISGUISE') {
+        actor.mods.disguiseSuit = parsed.suit;
+        tokens.push(`disguise(${parsed.suit})`);
+      } else if (pi.subtype === 'COGNIZER_SUIT') {
+        actor.mods.copyTrickSuit = parsed.suit;
+        tokens.push(`copySuit(${parsed.suit})`);
+      } else if (pi.subtype === 'WISDOM_SUIT' && target) {
+        actor.mods.wisdomPredictSuit = parsed.suit;
+        actor.mods.wisdomTargetId = target.id;
+        tokens.push(`predict(${pCode(target.id)}:${parsed.suit})`);
+        const already = (state.trickPlays || []).find(tp => tp.playerId === target.id);
+        if (already && (already.effSuit === parsed.suit || getCardSuit(already.card) === parsed.suit)) {
+          state.roundMods.wisdomWinnerId = actor.id;
+        }
+      } else if (pi.subtype === 'DEMON_HUNTER_SUIT' && target) {
+        state.revealed[`bag_${target.id}_for_${actor.id}`] = target.bag.map(cardCode);
+        tokens.push(`${pCode(target.id)}: /V(${target.bag.map(cardCode).join(',')}), hunt(${parsed.suit})`);
+        const victims = target.bag.filter(c => !isCardExiled(target, c) && getCardSuit(c) === parsed.suit);
+        for (const v of victims) {
+          removeCardFromZone(target.bag, v.uid);
+          state.grave.unshift(v);
+          target.bagLostThisRound = true;
+          actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
+          tokens.push(`${pCode(target.id)}: -/${cardCode(v)}`);
+        }
+      } else if (pi.subtype === 'DETECTIVE_SUIT' && target) {
+        const pool = [...target.hand];
+        const rev = [];
+        for (let k = 0; k < Math.min(2, pool.length); k++) {
+          rev.push(pool.splice(randInt(state, pool.length), 1)[0]);
+        }
+        state.revealed[`detective_${target.id}_for_${actor.id}`] = rev.map(cardCode);
+        tokens.push(`${pCode(target.id)}: V(${rev.map(cardCode).join(',')}), guess(${parsed.suit})`);
+        if (rev.some(c => getCardSuit(c) === parsed.suit)) {
+          actor.mods.detectiveGuessedRight = true;
+          drawForPlayer(state, actor, 1, tokens);
+        }
+      }
+      appendOut(state, outLines, `${pCode(actor.id)}: SUIT(${suitCode(parsed.suit)}) (${tokens.join(', ')})`);
+      return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
+    }
+
+    // 1E. MODE_CHOICE (Worm, Devil, Mystery Pryer, Student, Abolish, Author, Temptation)
     if (pi.type === 'MODE_CHOICE' && parsed.type === 'CHOICE_MODE') {
       advancePendingQueue(state);
       if (pi.subtype === 'WORM_CHOICE') {
         const target = state.players[pi.targetId];
         if (parsed.mode === 'skip' && target) {
           target.skipNextTurn = true;
+          actor.mods.forcedSkip = true;
           tokens.push(`${pCode(target.id)}x`);
         } else if (parsed.mode === 'disc' && target) {
           applyHandDiscard(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
         } else {
           return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Invalid WORM_CHOICE mode: ${parsed.mode}` };
         }
-        markDigested(state, actor, 'Stole Time', tokens);
+      } else if (pi.subtype === 'ABOLISH_MODE') {
+        const target = state.players[pi.targetId];
+        if (parsed.mode === 'trump') {
+          state.roundMods.abolishTrump = true;
+          tokens.push('noT');
+        } else if (parsed.mode === 'ability' && target) {
+          target.abilityUsed = true;
+          target.mods = {};
+          tokens.push(`${pCode(target.id)}: abolishAb`);
+        } else {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Invalid ABOLISH_MODE: ${parsed.mode}` };
+        }
+      } else if (pi.subtype === 'AUTHOR_PREDICT') {
+        const predId = parseInt(parsed.mode, 10);
+        if (Number.isNaN(predId) || !state.players[predId]) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Invalid AUTHOR_PREDICT seat: ${parsed.mode}` };
+        }
+        actor.mods.authorPredictedWinnerId = predId;
+        tokens.push(`scriptWin(${pCode(predId)})`);
+      } else if (pi.subtype === 'TEMPTATION_CHOICE') {
+        const caster = state.players[pi.casterId];
+        if (parsed.mode === 'discard') {
+          const res = applyHandDiscard(state, { actor: caster, target: actor, count: 1, allowHumanChoose: actor.isHuman, autoResolveInterrupts: true, tokens });
+          if (res.needsChoice) enqueuePending(state, res.needsChoice);
+        } else if (parsed.mode === 'draw2' && caster) {
+          drawForPlayer(state, caster, 2, tokens);
+          tokens.push('temptation(+2)');
+        } else {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Invalid TEMPTATION_CHOICE: ${parsed.mode}` };
+        }
       } else if (pi.subtype === 'DEVIL_SACRIFICE') {
         const attacker = pi.attackerId != null ? state.players[pi.attackerId] : null;
         if (parsed.mode === 'hand') {
@@ -928,11 +1091,11 @@ export function step(prevState, commandStr, opts = {}) {
         const cardO = cOpp || makeCardFromCode(pi.oppCard);
         const cardT = makeCardFromCode(pi.topCard);
         if (parsed.mode === 'opp') {
-          if (cardO) actor.hand.push(cardO);
+          if (cardO) { actor.hand.push(cardO); trackGainedCards(actor, cardO); }
           if (cardT && target) target.hand.push(cardT);
           tokens.push(`${pCode(actor.id)}: +${pi.oppCard}s, ${pCode(target.id)}: +${pi.topCard}`);
         } else if (parsed.mode === 'top') {
-          if (cardT) actor.hand.push(cardT);
+          if (cardT) { actor.hand.push(cardT); trackGainedCards(actor, cardT); }
           if (cardO && target) target.hand.push(cardO);
           tokens.push(`${pCode(actor.id)}: +${pi.topCard}`);
         } else {
@@ -943,7 +1106,7 @@ export function step(prevState, commandStr, opts = {}) {
       return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
     }
 
-    // 1F. FIGURINE_SWAP (Apothecary Herbalism)
+    // 1F. FIGURINE_SWAP (Apothecary Herbalism & Clown Paper Figurine)
     if (pi.type === 'FIGURINE_SWAP' && parsed.type === 'CHOICE_SWAP_BAG_HAND') {
       const fromB = removeCardFromZone(actor.bag, parsed.bagCode);
       const fromH = removeCardFromZone(actor.hand, parsed.handCode);
@@ -953,8 +1116,16 @@ export function step(prevState, commandStr, opts = {}) {
       advancePendingQueue(state);
       actor.bag.push(fromH);
       actor.hand.push(fromB);
-      tokens.push(`/B↔H(${cardCode(fromB)}↔${cardCode(fromH)})`);
-      markDigested(state, actor, 'Swapped Hand & Bag via Herbalism', tokens);
+      trackGainedCards(actor, fromB);
+      if (pi.subtype === 'CLOWN_PROTECT_SWAP') {
+        actor.mods.protectedBagUid = fromH.uid;
+        tokens.push(`/B↔H(${cardCode(fromB)}↔${cardCode(fromH)}, prot)`);
+      } else {
+        tokens.push(`/B↔H(${cardCode(fromB)}↔${cardCode(fromH)})`);
+        if (pi.subtype === 'HERBALISM_SWAP' && actor.hand.length <= 3) {
+          drawForPlayer(state, actor, 1, tokens);
+        }
+      }
       appendOut(state, outLines, `${pCode(actor.id)}: FIG(${cardCode(fromB)}↔${cardCode(fromH)}) (${tokens.join(', ')})`);
       return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
     }
@@ -973,6 +1144,7 @@ export function step(prevState, commandStr, opts = {}) {
         dropped.push(c);
       }
       actor.lostCardThisRound = true;
+      if (pi.afterEffect) actor.mods.selfDiscarded = true;
       tokens.push(`${pCode(actor.id)}: ${dropped.map(c => '-' + cardCode(c)).join(',')}`);
       advancePendingQueue(state);
       if (pi.afterEffect) runAfterEffect(state, pi.afterEffect, tokens);
@@ -1005,28 +1177,40 @@ export function step(prevState, commandStr, opts = {}) {
         if (!c || !state.trumpCard) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid swap card.' };
         const oldT = state.trumpCard;
         actor.hand.push(oldT);
+        trackGainedCards(actor, oldT);
         state.trumpCard = c;
         state.roundMods.trumpChanged = true;
         tokens.push(`${pCode(actor.id)}: -${cardCode(c)}, +${cardCode(oldT)}, T=${cardCode(c)}`);
-        if (pi.markAct) markDigested(state, actor, 'Swapped card with Trump', tokens);
       } else if (sub === 'HAND_SWAP_DRAFT') {
         const c = removeCardFromZone(actor.hand, parsed.cards[0]);
         if (!c || state.centerDraft.length === 0) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid draft swap card.' };
         const taken = state.centerDraft.shift();
         actor.hand.push(taken);
+        trackGainedCards(actor, taken);
         state.centerDraft.push(c);
         tokens.push(`${pCode(actor.id)}: -${cardCode(c)}, +${cardCode(taken)}`);
-        if (pi.markAct) markDigested(state, actor, 'Swapped card with Draft', tokens);
       } else if (sub === 'GRAVE_TO_HAND' || sub === 'GRAVE_TO_HAND_OPTIONAL') {
-        const code = parsed.cards[0];
-        if (pi.candidates && !pi.candidates.includes(code)) {
-          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} not an eligible Grave choice.` };
+        for (const code of parsed.cards) {
+          if (pi.candidates && !pi.candidates.includes(code)) {
+            return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} not an eligible Grave choice.` };
+          }
+          const c = removeCardFromZone(state.grave, code);
+          if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} not in Grave.` };
+          actor.hand.push(c);
+          actor.mods.pulledFromGrave = true;
+          trackGainedCards(actor, c);
+          tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
         }
+      } else if (sub === 'GRAVE_TO_BAG') {
+        const maxP = actor.mods?.maxBag || 3;
+        const code = parsed.cards[0];
         const c = removeCardFromZone(state.grave, code);
         if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} not in Grave.` };
-        actor.hand.push(c);
-        tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
-        if (pi.markAct) markDigested(state, actor, 'Retrieved card from Grave', tokens);
+        if (actor.bag.length < maxP) {
+          actor.bag.push(c);
+          actor.mods.pulledFromGrave = true;
+          tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}g`);
+        }
       } else if (sub === 'TUCK_TO_BAG' || sub === 'TUCK_TO_BAG_OPTIONAL') {
         const maxP = actor.mods?.maxBag || 3;
         for (const code of parsed.cards) {
@@ -1034,30 +1218,22 @@ export function step(prevState, commandStr, opts = {}) {
           const c = removeCardFromZone(actor.hand, code);
           if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} not in Hand.` };
           actor.bag.push(c);
+          actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
           tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}`);
         }
         if (pi.setAddedDeckToBag) actor.mods.addedDeckToBag = true;
-        if (pi.markAct) markDigested(state, actor, 'Tucked extra card into Bag', tokens);
-        if (pi.markActOnFull3 && actor.bag.length >= 3) markDigested(state, actor, 'Filled Bag to 3 cards', tokens);
-        if (actor.pathwayId === 11 && actor.seq === 1 && (actor.hand.length >= 5 || actor.bag.length >= 3)) {
-          markDigested(state, actor, 'Author Coincidence', tokens);
-        }
-        if (actor.pathwayId === 14 && actor.seq === 1 && actor.bag.length >= 4) {
-          markDigested(state, actor, 'Unchained Bag to 4+ cards', tokens);
-        }
       } else if (sub === 'EXILE_BAG_CARD') {
         const c = actor.bag.find(x => cardCode(x) === parsed.cards[0]);
         if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Card not in Bag.' };
         actor.exiledBagUids = [...(actor.exiledBagUids || []), c.uid];
         tokens.push(`${pCode(actor.id)}: exile(${cardCode(c)})`);
-        markDigested(state, actor, 'Exiled a Bag card permanently', tokens);
       } else if (sub === 'GIVE_TO_PLAYER') {
         const rec = state.players[pi.recipientId];
         const c = removeCardFromZone(actor.hand, parsed.cards[0]);
         if (!c || !rec) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid card to give.' };
         rec.hand.push(c);
+        trackGainedCards(rec, c);
         tokens.push(`${pCode(actor.id)}>${pCode(rec.id)}(${cardCode(c)})`);
-        if (pi.markRecipientAct) markDigested(state, rec, 'Received card via Charm', tokens);
       } else if (sub === 'BRIBE_GIVE') {
         const rec = state.players[pi.recipientId];
         const c = removeCardFromZone(actor.hand, parsed.cards[0]);
@@ -1066,7 +1242,6 @@ export function step(prevState, commandStr, opts = {}) {
         actor.mods.bribedBy = rec.id;
         tokens.push(`${pCode(actor.id)}>${pCode(rec.id)}(${cardCode(c)})`);
         drawForPlayer(state, actor, 2, tokens);
-        markDigested(state, actor, `Bribed ${rec.name}`, tokens);
       } else if (sub === 'NOTARY_SWAP') {
         const rec = state.players[pi.recipientId];
         const c = removeCardFromZone(actor.hand, parsed.cards[0]);
@@ -1074,11 +1249,11 @@ export function step(prevState, commandStr, opts = {}) {
         const tIdx = pickWorstCardIdx(rec.hand, rec.seq);
         const tC = rec.hand.splice(tIdx, 1)[0];
         actor.hand.push(tC);
+        trackGainedCards(actor, tC);
         rec.hand.push(c);
         tokens.push(`${pCode(actor.id)}↔${pCode(rec.id)} H(${cardCode(c)}↔${cardCode(tC)})`);
         drawForPlayer(state, actor, 1, tokens);
         drawForPlayer(state, rec, 1, tokens);
-        markDigested(state, actor, 'Completed Notarized Pact', tokens);
       } else if (sub === 'BAG_SWAP_DECK') {
         const pCard = removeCardFromZone(actor.bag, parsed.cards[0]);
         const top = drawFromDeck(state, 1)[0];
@@ -1086,41 +1261,34 @@ export function step(prevState, commandStr, opts = {}) {
         actor.bag.push(top);
         state.deck.push(pCard);
         tokens.push(`${pCode(actor.id)}: -/${cardCode(pCard)}>k_, +/${cardCode(top)}`);
-        markDigested(state, actor, 'Swapped Bag card with Deck', tokens);
       } else if (sub === 'BAG_SWAP_GRAVE') {
         const pCard = removeCardFromZone(actor.bag, parsed.cards[0]);
         const gTop = state.grave.shift();
         if (!pCard || !gTop) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Bag/Grave swap.' };
         actor.bag.push(gTop);
         state.grave.unshift(pCard);
+        actor.mods.pulledFromGrave = true;
         tokens.push(`${pCode(actor.id)}: -/${cardCode(pCard)}, +/${cardCode(gTop)}g`);
-        if (pi.markAct) markDigested(state, actor, 'Swapped Bag card with Grave', tokens);
       } else if (sub === 'EXHUME_SWAP') {
         const hCard = removeCardFromZone(actor.hand, parsed.cards[0]);
         const gTop = state.grave.shift();
         if (!hCard || !gTop) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Exhume swap.' };
         actor.hand.push(gTop);
+        actor.mods.pulledFromGrave = true;
+        trackGainedCards(actor, gTop);
         state.grave.unshift(hCard);
         tokens.push(`${pCode(actor.id)}: -${cardCode(hCard)}, +${cardCode(gTop)}g`);
-        markDigested(state, actor, 'Exhumed card from Grave', tokens);
       } else if (sub === 'HAND_TO_DECK_BOTTOM') {
         const hCard = removeCardFromZone(actor.hand, parsed.cards[0]);
         if (!hCard) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Card not in Hand.' };
         state.deck.push(hCard);
         tokens.push(`${pCode(actor.id)}: ${cardCode(hCard)}>k_`);
-        if (pi.markAct) markDigested(state, actor, 'Completed Spell Analysis', tokens);
       } else if (sub === 'SACRIFICE_BAG_FOR_TEN') {
         const pCard = removeCardFromZone(actor.bag, parsed.cards[0]);
         if (!pCard) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Card not in Bag.' };
         state.grave.unshift(pCard);
         actor.mods.degenerateTen = true;
         tokens.push(`${pCode(actor.id)}: -/${cardCode(pCard)}, next=T10`);
-      } else if (sub === 'PRISONER_RETURN_DRAW') {
-        const pCard = removeCardFromZone(actor.bag, parsed.cards[0]);
-        if (!pCard) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Card not in Bag.' };
-        actor.hand.push(pCard);
-        tokens.push(`${pCode(actor.id)}: -/${cardCode(pCard)}>+${cardCode(pCard)}`);
-        drawForPlayer(state, actor, 2, tokens);
       } else if (sub === 'EXCAVATE_BOTTOM') {
         const chosenCode = parsed.cards[0];
         if (!(pi.cards || []).includes(chosenCode)) {
@@ -1129,9 +1297,85 @@ export function step(prevState, commandStr, opts = {}) {
         const chosen = makeCardFromCode(chosenCode);
         const rest = (pi.cards || []).filter(c => c !== chosenCode).map(makeCardFromCode).filter(Boolean);
         actor.hand.push(chosen);
+        trackGainedCards(actor, chosen);
         state.deck.push(...rest);
         tokens.push(`${pCode(actor.id)}: +${chosenCode}`);
-        if (pi.markAct) markDigested(state, actor, 'Excavated a card from Deck bottom', tokens);
+      } else if (sub === 'MIRACLE_CHAOS') {
+        const chosenCode = parsed.cards[0];
+        if (!(pi.cards || []).includes(chosenCode)) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${chosenCode} not among revealed Majors.` };
+        }
+        const chosen = makeCardFromCode(chosenCode);
+        const rest = (pi.cards || []).filter(c => c !== chosenCode).map(makeCardFromCode).filter(Boolean);
+        if (rest.length > 0) state.grave.unshift(...rest);
+        const chRes = executeChaosEvent(state, { actorId: actor.id, majorCard: chosen, targetId: pi.targetId ?? null, interactive, enforceTiming: false });
+        tokens.push(`miracle(${chosenCode})`);
+        if (chRes.tokens?.length) tokens.push(...chRes.tokens);
+      } else if (sub === 'SONGSTER_PICK') {
+        const target = state.players[pi.targetId];
+        const chosenCode = parsed.cards[0];
+        if (!target || !(pi.cards || []).includes(chosenCode)) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Ocean Songster choice.' };
+        }
+        const otherCode = (pi.cards || []).find(c => c !== chosenCode);
+        const forcedCard = target.hand.find(c => cardCode(c) === chosenCode);
+        if (forcedCard) target.mods.forcedTrickCardUid = forcedCard.uid;
+        if (otherCode) {
+          const disc = removeCardFromZone(target.hand, otherCode);
+          if (disc) {
+            state.grave.unshift(disc);
+            target.lostCardThisRound = true;
+            actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
+          }
+        }
+        tokens.push(`${pCode(target.id)}: force(${chosenCode})${otherCode ? ', -' + otherCode : ''}`);
+      } else if (sub === 'TROJAN_PLANT') {
+        const target = state.players[pi.targetId];
+        const planted = removeCardFromZone(actor.hand, parsed.cards[0]);
+        if (!target || !planted) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Trojan Horse card.' };
+        const oppPool = target.bag.filter(c => !isCardExiled(target, c));
+        if (oppPool.length > 0) {
+          const taken = oppPool[randInt(state, oppPool.length)];
+          removeCardFromZone(target.bag, taken.uid);
+          target.bag.push(planted);
+          actor.hand.push(taken);
+          trackGainedCards(actor, taken);
+          target.bagLostThisRound = true;
+          tokens.push(`${pCode(actor.id)}>${pCode(target.id)}/B(${cardCode(planted)}↔${cardCode(taken)})`);
+        } else {
+          actor.hand.push(planted);
+        }
+      } else if (sub === 'OMNISCIENT_HAND_PICK') {
+        const chosenCode = parsed.cards[0];
+        if (!(pi.cards || []).includes(chosenCode)) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Omniscient Eye card.' };
+        }
+        const handCard = makeCardFromCode(chosenCode);
+        actor.hand.push(handCard);
+        trackGainedCards(actor, handCard);
+        tokens.push(`${pCode(actor.id)}: +${chosenCode}`);
+        const rem = (pi.cards || []).filter(c => c !== chosenCode).map(makeCardFromCode).filter(Boolean);
+        const maxP = actor.mods?.maxBag || 3;
+        if (rem.length > 0 && actor.bag.length < maxP) {
+          const bCard = rem.shift();
+          actor.bag.push(bCard);
+          actor.mods.addedDeckToBag = true;
+          tokens.push(`${pCode(actor.id)}: +/${cardCode(bCard)}`);
+        }
+        if (rem.length > 0) {
+          state.grave.unshift(...rem);
+          tokens.push(`g+: ${rem.map(cardCode).join(',')}`);
+        }
+      } else if (sub === 'CORPSE_GRAVE_TOP') {
+        const chosenCode = parsed.cards[0];
+        if (!(pi.cards || []).includes(chosenCode)) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Corpse Collector card.' };
+        }
+        const topCard = makeCardFromCode(chosenCode);
+        const rest = (pi.cards || []).filter(c => c !== chosenCode).map(makeCardFromCode).filter(Boolean);
+        for (const r of rest) state.grave.unshift(r);
+        if (topCard) state.grave.unshift(topCard);
+        tokens.push(`g^=${chosenCode}, +2(matchG^)`);
       }
 
       advancePendingQueue(state);
@@ -1169,7 +1413,11 @@ export function step(prevState, commandStr, opts = {}) {
       const c = removeCardFromZone(actor.hand, parsed.cardCode);
       if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${parsed.cardCode} not in Hand.` };
       actor.bag.push(c);
-      appendOut(state, outLines, `${pCode(actor.id)}: +/${cardCode(c)}`);
+      actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
+      const tuckTokens = [];
+      evaluatePlayerActing(state, actor, 'BAG_TUCK', { card: c }, tuckTokens);
+      const tSuf = tuckTokens.length > 0 ? ` (${tuckTokens.join(', ')})` : '';
+      appendOut(state, outLines, `${pCode(actor.id)}: +/${cardCode(c)}${tSuf}`);
       return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
     }
     if (parsed.type === 'BAG_EVICT') {
@@ -1216,7 +1464,12 @@ export function step(prevState, commandStr, opts = {}) {
     const c = removeCardFromZone(state.centerDraft, parsed.cardCode);
     if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${parsed.cardCode} not in Center Draft.` };
     actor.hand.push(c);
-    appendOut(state, outLines, `${pCode(actor.id)}: D+${cardCode(c)}`);
+    const pendingTrump = state.centerDraft[state.centerDraft.length - 1];
+    if (pendingTrump && getCardSuit(c) === getCardSuit(pendingTrump)) actor.mods.draftedTrump = true;
+    const draftTokens = [];
+    evaluatePlayerActing(state, actor, 'DRAFT', { card: c }, draftTokens);
+    const dSuf = draftTokens.length > 0 ? ` (${draftTokens.join(', ')})` : '';
+    appendOut(state, outLines, `${pCode(actor.id)}: D+${cardCode(c)}${dSuf}`);
     state.draftTurnIdx++;
     if (state.draftTurnIdx >= state.draftOrder.length) {
       startTrickPhase(state, outLines);
@@ -1299,8 +1552,8 @@ export function step(prevState, commandStr, opts = {}) {
         if (claimedT) winner.hand.push(claimedT);
         state.trumpCard = null;
         const wonCodes = [...revealed, ...(claimedT ? [claimedT] : [])].map(c => '+' + cardCode(c)).join(',');
-        if (winner.pathwayId === 0 && winner.seq === 9) markDigested(state, winner, 'Won Suit-Guess Gamble', tokens);
-        if (winner.pathwayId === 9 && (winner.seq === 9 || winner.seq === 2)) markDigested(state, winner, 'Won Suit-Guess Gamble', tokens);
+        winner.mods.wonGamble = true;
+        evaluatePlayerActing(state, winner, 'GAMBLE', {}, tokens);
         const digSuffix = tokens.length > 0 ? `, ${tokens.join(', ')}` : '';
         appendOut(state, outLines, `T${state.round}& ${pCode(winner.id)}: ?${guessTag} (${wonCodes})${digSuffix}`);
       } else {
@@ -1348,8 +1601,10 @@ export function step(prevState, commandStr, opts = {}) {
       state.grave.unshift(...spentCards);
 
       const digested = actor.actingDone;
+      const undigestedCost = getUndigestedCost(actor); // 4-Round Gradual Decay: 3 -> 2 -> 1 -> 0 (Free!)
       const oldSeq = actor.seq;
       actor.seq = oldSeq - 1;
+      actor.seqRounds = 0;
       actor.actingDone = false;
       actor.safeRoundsCount = 0;
       actor.ascendedThisRound = true;
@@ -1368,20 +1623,23 @@ export function step(prevState, commandStr, opts = {}) {
         actor.hand.push(...drawn);
         const drawStr = drawn.map(c => '+' + cardCode(c)).join(',');
         appendOut(state, outLines, `${pCode(actor.id)}: @q${actor.seq} (${spentStr}${drawStr ? ', ' + drawStr : ''})`);
+      } else if (undigestedCost === 0) {
+        // 4th round on same Sequence: Gradual Digestion makes undigested Ascension FREE (0 discard, no +1 draw)
+        appendOut(state, outLines, `${pCode(actor.id)}: @q${actor.seq}* (${spentStr}, free)`);
       } else {
         if (interactive && actor.isHuman && actor.hand.length > 0) {
-          const cnt = Math.min(3, actor.hand.length);
-          if (actor.hand.length < 3) actor.skipNextTurn = true;
+          const cnt = Math.min(undigestedCost, actor.hand.length);
+          if (actor.hand.length < undigestedCost) actor.skipNextTurn = true;
           enqueuePending(state, {
             type: 'CHOOSE_DISCARD',
             seat: actor.id,
             count: cnt,
-            reason: `Reckless Ascension to Seq ${actor.seq} — choose ${cnt} card(s) to discard.`
+            reason: `Reckless Ascension to Seq ${actor.seq} (cost ${undigestedCost}) — choose ${cnt} card(s) to discard.`
           });
           appendOut(state, outLines, `${pCode(actor.id)}: @q${actor.seq}* (${spentStr})`);
         } else {
           const dropped = [];
-          for (let i = 0; i < 3; i++) {
+          for (let i = 0; i < undigestedCost; i++) {
             if (actor.hand.length === 0) { actor.skipNextTurn = true; break; }
             const idx = pickWorstCardIdx(actor.hand, actor.seq);
             const dc = actor.hand.splice(idx, 1)[0];

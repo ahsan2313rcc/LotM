@@ -98,6 +98,7 @@ export function createEmptyPlayer({ id, name, pathwayId = 0, seq = 9, isHuman = 
     brain,
     pathwayId,
     seq,
+    seqRounds: 0,
     actingDone: false,
     safeRoundsCount: 0,
     abilityUsed: false,
@@ -116,6 +117,16 @@ export function createEmptyPlayer({ id, name, pathwayId = 0, seq = 9, isHuman = 
     hand: [],
     bag: []
   };
+}
+
+function cloneMods(mods) {
+  if (!mods) return {};
+  const out = {};
+  for (const k of Object.keys(mods)) {
+    const v = mods[k];
+    out[k] = Array.isArray(v) ? [...v] : v;
+  }
+  return out;
 }
 
 export function cloneState(state) {
@@ -142,7 +153,7 @@ export function cloneState(state) {
       bag: (p.bag || []).map(c => ({ ...c })),
       exiledBagUids: [...(p.exiledBagUids || [])],
       pageTrapUids: [...(p.pageTrapUids || [])],
-      mods: { ...(p.mods || {}) },
+      mods: cloneMods(p.mods),
       faceCounts: { ...(p.faceCounts || { K: 0, Q: 0, N: 0, P: 0 }) }
     }))
   };
@@ -336,9 +347,25 @@ export function removeCardFromZone(zone, codeOrUid) {
 }
 
 export function isCardExiled(player, card) {
-  if (!player || !card || !player.exiledBagUids?.length) return false;
+  if (!player || !card) return false;
   const code = cardCode(card);
+  if (player.mods?.protectedBagUid && (player.mods.protectedBagUid === card.uid || player.mods.protectedBagUid === code)) {
+    return true;
+  }
+  if (!player.exiledBagUids?.length) return false;
   return player.exiledBagUids.includes(card.uid) || player.exiledBagUids.includes(code);
+}
+
+export function trackGainedCards(player, cards) {
+  if (!player || !cards) return;
+  const list = Array.isArray(cards) ? cards : [cards];
+  if (!player.mods) player.mods = {};
+  if (!Array.isArray(player.mods.gainedCodes)) player.mods.gainedCodes = [];
+  for (const c of list) {
+    if (!c) continue;
+    const code = typeof c === 'string' ? c : cardCode(c);
+    if (code && !player.mods.gainedCodes.includes(code)) player.mods.gainedCodes.push(code);
+  }
 }
 
 export function isCardPageTrap(player, card) {
@@ -385,7 +412,7 @@ export function stateToNetlist(state) {
   for (const p of state.players) {
     const modsJson = Object.keys(p.mods || {}).length > 0 ? JSON.stringify(p.mods) : '{}';
     lines.push(
-      `P${p.id + 1}= z${p.pathwayId} q${p.seq} hum=${p.isHuman ? 1 : 0} ` +
+      `P${p.id + 1}= z${p.pathwayId} q${p.seq} sr=${p.seqRounds || 0} hum=${p.isHuman ? 1 : 0} ` +
       `dig=${p.actingDone ? 1 : 0} ab=${p.abilityUsed ? 1 : 0} asc=${p.ascendedThisRound ? 1 : 0} ` +
       `skp=${p.skippedThisRound ? 1 : 0} skn=${p.skipNextTurn ? 1 : 0} ` +
       `safe=${p.safeRoundsCount || 0} atk=${p.playedAttackThisRound ? 1 : 0} ` +
@@ -499,6 +526,7 @@ export function netlistToState(snapshotText) {
         seq: qM ? parseInt(qM[1], 10) : 9,
         isHuman: getVal('hum') === '1'
       });
+      p.seqRounds = parseInt(getVal('sr') || '0', 10);
       p.actingDone = getVal('dig') === '1';
       p.abilityUsed = getVal('ab') === '1';
       p.ascendedThisRound = getVal('asc') === '1';

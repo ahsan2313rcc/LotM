@@ -1,5 +1,6 @@
 /**
- * Unified LoTM Game Engine — Sequence Ability Handlers for Pathways 11–21 (99 unique abilities).
+ * Unified LoTM Game Engine — Sequence Ability Handlers for Pathways 11–21 (99 unique abilities, v2.2).
+ * All free-click auto-digests removed — tactical acting conditions live in src/engine/acting.js!
  */
 import { getCardSuit } from '../data/constants.js';
 import { cardCode, isNumberCard, isFaceCard } from '../utils/cards.js';
@@ -7,12 +8,12 @@ import { pCode } from '../utils/netlist.js';
 import {
   drawFromDeck,
   drawForPlayer,
-  markDigested,
   getActiveOpponents,
   pickWorstCardIdx,
   randInt,
   removeCardFromZone,
-  isCardExiled
+  isCardExiled,
+  trackGainedCards
 } from './state.js';
 import { applyBagAttack, applyHandDiscard } from './suits.js';
 import { enqueuePending } from './chaos.js';
@@ -54,8 +55,10 @@ export const ABILITIES_B = {
     }
     state.revealed[`telepath_${target.id}_for_${actor.id}`] = revealed.map(cardCode);
     tokens.push(`${pCode(target.id)}: V(${revealed.map(cardCode).join(',')})`);
-    if (matches > 0) drawForPlayer(state, actor, matches, tokens);
-    markDigested(state, actor, 'Revealed opponent Hand cards via Read Mind', tokens);
+    if (matches > 0) {
+      actor.mods.telepathRevealedTrump = true;
+      drawForPlayer(state, actor, 1, tokens); // Capped at 1 for balance
+    }
   },
 
   z11q7_psychiatrist(state, { actor, target, interactive, tokens }) {
@@ -65,13 +68,12 @@ export const ABILITIES_B = {
       target,
       count: 1,
       isRandom: false,
-      ignoreQueen: true, // Frenzy triggers no Queen!
+      ignoreQueen: true,
       allowHumanChoose: interactive && target.isHuman,
       autoResolveInterrupts: true,
       tokens
     });
     if (res.needsChoice) enqueuePending(state, res.needsChoice);
-    if (res.dropped > 0 || res.needsChoice) markDigested(state, actor, 'Caused discard without Wand', tokens);
   },
 
   z11q6_hypnotist(state, { actor, target, tokens }) {
@@ -79,12 +81,13 @@ export const ABILITIES_B = {
       const idx = randInt(state, target.hand.length);
       const stolen = target.hand.splice(idx, 1)[0];
       actor.hand.push(stolen);
+      trackGainedCards(actor, stolen);
       target.lostCardThisRound = true;
+      actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
       tokens.push(`${pCode(target.id)}: -${cardCode(stolen)}s>${pCode(actor.id)}`);
     } else {
       drawForPlayer(state, actor, 1, tokens);
     }
-    markDigested(state, actor, 'Triggered Hypnotic Cue', tokens);
   },
 
   z11q5_dreamwalker(state, { actor, target, tokens }) {
@@ -99,18 +102,15 @@ export const ABILITIES_B = {
     actor.bag.push(tC);
     target.bag.push(aC);
     tokens.push(`${pCode(actor.id)}/B(${cardCode(aC)})↔${pCode(target.id)}/B(${cardCode(tC)})`);
-    markDigested(state, actor, `Swapped Bag card with ${target.name}`, tokens);
   },
 
   z11q4_manipulator(state, { actor, interactive, tokens }) {
     const others = getActiveOpponents(state, actor.id);
-    let revealedOpps = 0;
     for (const o of others) {
       if (o.hand.length > 0) {
         const rev = o.hand[randInt(state, o.hand.length)];
         state.revealed[`hand1_${o.id}_for_${actor.id}`] = [cardCode(rev)];
         tokens.push(`${pCode(o.id)}: V(${cardCode(rev)})`);
-        revealedOpps++;
       }
     }
     const richest = [...others].sort((a, b) => b.hand.length - a.hand.length)[0];
@@ -118,65 +118,54 @@ export const ABILITIES_B = {
       const res = applyHandDiscard(state, { actor, target: richest, count: 1, allowHumanChoose: interactive && richest.isHuman, autoResolveInterrupts: true, tokens });
       if (res.needsChoice) enqueuePending(state, res.needsChoice);
     }
-    if (revealedOpps >= 2 || (others.length === 1 && revealedOpps >= 1)) {
-      markDigested(state, actor, 'Revealed opponent Hands via Virtual Persona', tokens);
-    }
   },
 
   z11q3_dream_weaver(state, { actor, target, tokens }) {
     if (!target) return;
     applyTrickPenaltyNow(state, target, 3);
-    actor.mods.weakenedOpp = true;
+    actor.mods.dreamWeaverTargetId = target.id;
     tokens.push(`${pCode(target.id)}: -3`);
   },
 
+  // P11S2 Discerner: Reveal opponent's Hand & SWAP 1 of your Hand cards with their Trump-suited card (or random)
   z11q2_discerner(state, { actor, target, tokens }) {
     if (!target || target.hand.length === 0) return;
     state.revealed[`hand_${target.id}_for_${actor.id}`] = target.hand.map(cardCode);
     tokens.push(`${pCode(target.id)}: V(${target.hand.map(cardCode).join(',')})`);
-    if (target.mods?.handImmune || state.roundMods.globalImmunity) return;
+    if (actor.hand.length === 0 || target.mods?.handImmune || state.roundMods.globalImmunity) return;
     const ts = getCardSuit(state.trumpCard);
     let idx = ts ? target.hand.findIndex(c => getCardSuit(c) === ts) : -1;
-    const stoleTrump = idx !== -1;
     if (idx === -1) idx = randInt(state, target.hand.length);
-    const stolen = target.hand.splice(idx, 1)[0];
-    actor.hand.push(stolen);
-    target.lostCardThisRound = true;
-    tokens.push(`${pCode(target.id)}: -${cardCode(stolen)}s>${pCode(actor.id)}`);
-    if (stoleTrump || (ts && state.revealed[`hand_${target.id}_for_${actor.id}`]?.length > 0)) {
-      markDigested(state, actor, 'Discerned & stole card from opponent', tokens);
-    }
+    const taken = target.hand.splice(idx, 1)[0];
+    const gIdx = pickWorstCardIdx(actor.hand, actor.seq);
+    const given = actor.hand.splice(gIdx, 1)[0];
+    actor.hand.push(taken);
+    target.hand.push(given);
+    trackGainedCards(actor, taken);
+    tokens.push(`${pCode(actor.id)}↔${pCode(target.id)} H(${cardCode(given)}↔${cardCode(taken)})`);
   },
 
+  // P11S1 Author: Declare the winner of the trick before resolution; if it comes true, tuck the Trump Card into your Bag!
   z11q1_author(state, { actor, interactive, tokens }) {
-    drawForPlayer(state, actor, 2, tokens);
-    const maxP = actor.mods?.maxBag || 3;
-    if (actor.bag.length < maxP && actor.hand.length > 0) {
-      if (interactive && actor.isHuman) {
-        enqueuePending(state, {
-          type: 'CHOOSE_CARD',
-          subtype: 'TUCK_TO_BAG_OPTIONAL',
-          seat: actor.id,
-          count: 1,
-          zone: 'hand',
-          optional: true,
-          candidates: actor.hand.map(cardCode),
-          title: 'Author (Coincidence) — Optionally Tuck 1 Card into Bag (or Pass)'
-        });
-        return;
-      }
-      if (actor.hand.length > 2) {
-        const idx = pickBestTuckCard(actor);
-        if (idx !== -1) {
-          const tucked = actor.hand.splice(idx, 1)[0];
-          actor.bag.push(tucked);
-          tokens.push(`${pCode(actor.id)}: +/${cardCode(tucked)}`);
-        }
-      }
+    const active = state.players.filter(p => !p.skippedThisRound);
+    if (active.length === 0) return;
+    if (interactive && actor.isHuman) {
+      enqueuePending(state, {
+        type: 'MODE_CHOICE',
+        subtype: 'AUTHOR_PREDICT',
+        seat: actor.id,
+        options: active.map(p => ({ key: String(p.id), label: `Predict ${p.name} wins this trick` })),
+        title: 'Author (Reasonable Development) — Declare the Trick Winner (Tuck Trump Card into Bag if True)'
+      });
+      return;
     }
-    if (actor.hand.length >= 5 || actor.bag.length >= 3) {
-      markDigested(state, actor, 'Author Coincidence (5+ Hand or 3 Bag)', tokens);
-    }
+    // AI predicts itself if holding a 10 or high Trump/8+, else predicts opponent
+    const ts = getCardSuit(state.trumpCard);
+    const strongHand = actor.hand.some(c => c.type === 'minor' && (c.rank === 10 || (c.suit === ts && c.rank >= 6) || c.rank >= 8));
+    const opp = active.find(p => p.id !== actor.id) || actor;
+    const predId = strongHand ? actor.id : opp.id;
+    actor.mods.authorPredictedWinnerId = predId;
+    tokens.push(`scriptWin(${pCode(predId)})`);
   },
 
   // ======================= PATHWAY 12: THE HANGED MAN (SECRETS SUPPLIANT) =======================
@@ -185,12 +174,10 @@ export const ABILITIES_B = {
     const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Secrets Suppliant: Discard 1 Hand card to draw 2 from Deck.', {
       type: 'DRAW_N',
       actorId: actor.id,
-      count: 2,
-      markAct: 'Voluntarily discarded via Listen'
+      count: 2
     });
     if (deferred) return;
     drawForPlayer(state, actor, 2, tokens);
-    markDigested(state, actor, 'Voluntarily discarded via Listen', tokens);
   },
 
   z12q8_listener(state, { actor, interactive, tokens }) {
@@ -207,70 +194,87 @@ export const ABILITIES_B = {
       const best = [...pool].sort((a, b) => (b.rank || 10) - (a.rank || 10))[0];
       removeCardFromZone(state.grave, best.uid);
       actor.hand.push(best);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, best);
       tokens.push(`${pCode(actor.id)}: +${cardCode(best)}g`);
-      markDigested(state, actor, 'Pulled card from Grave after discarding', tokens);
     }
   },
 
-  z12q7_shadow_ascetic(state, { actor, tokens }) {
+  // P12S7 Shadow Ascetic: Discard 1 Hand card to dodge all attacks this round AND draw 1 at round end!
+  z12q7_shadow_ascetic(state, { actor, interactive, tokens }) {
+    if (actor.hand.length === 0) return;
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Shadow Ascetic: Discard 1 Hand card to gain Immunity this round & draw 1 at round end.', {
+      type: 'SET_MODS',
+      actorId: actor.id,
+      mods: { handImmune: true, bagImmune: true, shadowAsceticEndDraw: true }
+    });
+    if (deferred) return;
     actor.mods.handImmune = true;
     actor.mods.bagImmune = true;
-    tokens.push('imm');
+    actor.mods.shadowAsceticEndDraw = true;
+    tokens.push('imm, endDraw1');
   },
 
-  z12q6_rose_bishop(state, { actor, tokens }) {
-    if (state.grave.length === 0) return;
-    const c = state.grave.shift();
+  // P12S6 Rose Bishop: Discard 1 Hand card to pull ANY 1 numbered card from top 4 of Grave directly into your Bag!
+  z12q6_rose_bishop(state, { actor, interactive, tokens }) {
     const maxP = actor.mods?.maxBag || 3;
-    if (actor.bag.length < maxP) {
-      actor.bag.push(c);
-      tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}g`);
-    } else {
-      actor.hand.push(c);
-      tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
+    if (actor.hand.length === 0 || actor.bag.length >= maxP) return;
+    const top4Nums = state.grave.slice(0, 4).filter(isNumberCard).map(cardCode);
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Rose Bishop: Discard 1 Hand card to pull 1 numbered card from top 4 of Grave into Bag.', {
+      type: 'ROSE_BISHOP_BAG_PICK',
+      actorId: actor.id,
+      candidates: top4Nums
+    });
+    if (deferred) return;
+    const pool = state.grave.slice(0, 4).filter(isNumberCard);
+    if (pool.length > 0) {
+      const pick = pool.find(c => c.rank === actor.seq || c.rank === 10 || c.rank <= actor.seq) || pool[0];
+      removeCardFromZone(state.grave, pick.uid);
+      actor.bag.push(pick);
+      actor.mods.pulledFromGrave = true;
+      tokens.push(`${pCode(actor.id)}: +/${cardCode(pick)}g`);
     }
-    markDigested(state, actor, 'Moved top Grave card via Flesh & Blood', tokens);
   },
 
   z12q5_shepherd(state, { actor, tokens }) {
     if (state.grave.length > 0) {
       const c = state.grave.shift();
       actor.hand.push(c);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, c);
       tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
     }
+    if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
     actor.mods.mathLeeway = Math.max(actor.mods.mathLeeway || 0, 2);
     tokens.push('±2math');
-    markDigested(state, actor, 'Grazed top of Grave with ±2 leeway', tokens);
   },
 
   z12q4_black_knight(state, { actor, interactive, tokens }) {
     if (actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Black Knight: Discard 1 Hand card for Bag Ascension Wildcard.', {
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Black Knight: Discard 1 Hand card for Bag Ascension Wildcard (+1 draw if ≤3 Hand).', {
       type: 'SET_MODS',
       actorId: actor.id,
       mods: { darkSubBonus: true },
-      markAct: 'Sacrificed 1 Hand card via Dark Substitution'
+      lowHandDraw: 3
     });
     if (deferred) return;
     actor.mods.darkSubBonus = true;
+    if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
     tokens.push('darkSubWild');
-    markDigested(state, actor, 'Sacrificed 1 Hand card via Dark Substitution', tokens);
   },
 
   z12q3_trinity_templar(state, { actor, interactive, tokens }) {
     if (actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Trinity Templar: Discard 1 Hand card so EVERY opponent discards 1.', {
+    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Trinity Templar: Discard 1 Hand card so EVERY opponent discards 1 (and draw 1).', {
       type: 'BLOOD_RITUAL_RESOLVE',
       actorId: actor.id
     });
     if (deferred) return;
-    let cnt = 0;
     for (const o of getActiveOpponents(state, actor.id)) {
       const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: interactive && o.isHuman, autoResolveInterrupts: true, tokens });
       if (res.needsChoice) enqueuePending(state, res.needsChoice);
-      if (res.dropped > 0 || res.needsChoice) cnt++;
     }
-    if (cnt >= 1) markDigested(state, actor, 'Forced opponents to discard via Blood Ritual', tokens);
+    drawForPlayer(state, actor, 1, tokens);
   },
 
   z12q2_profane_presbyter(state, { actor, interactive, tokens }) {
@@ -307,6 +311,8 @@ export const ABILITIES_B = {
     if (majors.length > 0) {
       removeCardFromZone(state.grave, majors[0].uid);
       actor.hand.push(majors[0]);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, majors[0]);
       tokens.push(`${pCode(actor.id)}: +${cardCode(majors[0])}g`);
     } else {
       drawForPlayer(state, actor, 2, tokens);
@@ -314,27 +320,35 @@ export const ABILITIES_B = {
   },
 
   // ======================= PATHWAY 13: DEATH (CORPSE COLLECTOR) =======================
+  // P13S9 Corpse Collector: Reveal top 3 of Deck, put them into Grave in any order, gain +2 trick value when matching top Grave suit!
   z13q9_corpse_collector(state, { actor, interactive, tokens }) {
-    const top3 = state.grave.slice(0, 3);
+    const top3 = drawFromDeck(state, 3);
     if (top3.length === 0) return;
-    if (interactive && actor.isHuman) {
+    tokens.push(`k^3: V(${top3.map(cardCode).join(',')})`);
+    actor.mods.corpseTopGraveBonus = 2;
+    if (interactive && actor.isHuman && top3.length > 1) {
       enqueuePending(state, {
         type: 'CHOOSE_CARD',
-        subtype: 'GRAVE_TO_HAND',
+        subtype: 'CORPSE_GRAVE_TOP',
         seat: actor.id,
         count: 1,
-        zone: 'grave',
+        zone: 'temp',
+        cards: top3.map(cardCode),
         candidates: top3.map(cardCode),
-        markAct: true,
-        title: 'Corpse Collector — Pull 1 Card from Top 3 of Grave'
+        title: 'Corpse Collector — Choose Which Card Sits on Top of Grave (+2 Trick Value Matching Its Suit)'
       });
       return;
     }
-    const best = [...top3].sort((a, b) => (b.rank || 10) - (a.rank || 10))[0];
-    removeCardFromZone(state.grave, best.uid);
-    actor.hand.push(best);
-    tokens.push(`${pCode(actor.id)}: +${cardCode(best)}g`);
-    markDigested(state, actor, 'Pulled card from Grave', tokens);
+    // AI puts the card whose suit matches one of its Hand cards on TOP of the Grave!
+    const handSuits = new Set(actor.hand.map(getCardSuit));
+    const bestIdx = top3.findIndex(c => c.type === 'minor' && handSuits.has(c.suit));
+    if (bestIdx > 0) {
+      const chosen = top3.splice(bestIdx, 1)[0];
+      top3.unshift(chosen);
+    }
+    // Unshift in reverse so top3[0] ends up at state.grave[0]!
+    for (let i = top3.length - 1; i >= 0; i--) state.grave.unshift(top3[i]);
+    tokens.push(`g+: ${top3.map(cardCode).join(',')}, +2(matchG^)`);
   },
 
   z13q8_gravedigger(state, { actor, interactive, tokens }) {
@@ -355,9 +369,10 @@ export const ABILITIES_B = {
     const h = actor.hand.splice(idx, 1)[0];
     const g = state.grave.shift();
     actor.hand.push(g);
+    actor.mods.pulledFromGrave = true;
+    trackGainedCards(actor, g);
     state.grave.unshift(h);
     tokens.push(`${pCode(actor.id)}: -${cardCode(h)}, +${cardCode(g)}g`);
-    markDigested(state, actor, 'Exhumed card from Grave', tokens);
   },
 
   z13q7_spirit_medium(state, { actor, interactive, tokens }) {
@@ -371,7 +386,6 @@ export const ABILITIES_B = {
           count: 1,
           zone: 'grave',
           candidates: faces.map(cardCode),
-          markAct: true,
           title: 'Spirit Medium — Pull Any Face Card from Grave'
         });
         return;
@@ -379,13 +393,15 @@ export const ABILITIES_B = {
       const f = faces[0];
       removeCardFromZone(state.grave, f.uid);
       actor.hand.push(f);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, f);
       tokens.push(`${pCode(actor.id)}: +${cardCode(f)}g`);
-      markDigested(state, actor, 'Pulled Face Card from Grave', tokens);
     } else if (state.grave.length > 0) {
       const top = state.grave.shift();
       actor.hand.push(top);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, top);
       tokens.push(`${pCode(actor.id)}: +${cardCode(top)}g`);
-      markDigested(state, actor, 'Pulled top card from Grave', tokens);
     }
   },
 
@@ -394,11 +410,12 @@ export const ABILITIES_B = {
     if (state.grave.length > 0) {
       const c = state.grave.shift();
       actor.hand.push(c);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, c);
       tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
     }
     if (hadDeepGrave) {
       drawForPlayer(state, actor, 1, tokens);
-      markDigested(state, actor, 'Harvested from Grave with 4+ cards', tokens);
     }
   },
 
@@ -414,7 +431,6 @@ export const ABILITIES_B = {
         count: 1,
         zone: 'grave',
         candidates: matching.map(cardCode),
-        markAct: true,
         title: 'Gatekeeper — Pull Any Trump-Suited Minor Arcana from Grave'
       });
       return;
@@ -422,8 +438,9 @@ export const ABILITIES_B = {
     const best = [...matching].sort((a, b) => (b.rank || 0) - (a.rank || 0))[0];
     removeCardFromZone(state.grave, best.uid);
     actor.hand.push(best);
+    actor.mods.pulledFromGrave = true;
+    trackGainedCards(actor, best);
     tokens.push(`${pCode(actor.id)}: +${cardCode(best)}g`);
-    markDigested(state, actor, 'Pulled Trump-suited card from Grave', tokens);
   },
 
   z13q4_undying(state, { actor, tokens }) {
@@ -435,8 +452,9 @@ export const ABILITIES_B = {
     }
     if (pulled.length > 0) {
       actor.skipNextTurn = false;
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, pulled);
       tokens.push(`${pCode(actor.id)}: ${pulled.map(c => '+' + cardCode(c) + 'g').join(',')}`);
-      markDigested(state, actor, 'Revived cards from Grave', tokens);
     }
   },
 
@@ -450,7 +468,6 @@ export const ABILITIES_B = {
     target.bag.push(gTop);
     state.grave.unshift(tCard);
     tokens.push(`${pCode(target.id)}: -/${cardCode(tCard)}, +/${cardCode(gTop)}g`);
-    markDigested(state, actor, `Swapped ${target.name}'s Bag with Grave`, tokens);
   },
 
   z13q2_death_consul(state, { actor, tokens }) {
@@ -474,81 +491,65 @@ export const ABILITIES_B = {
       added.push(c);
     }
     if (added.length > 0) {
+      actor.mods.pulledFromGrave = true;
       tokens.push(`${pCode(actor.id)}: ${added.map(c => '+/' + cardCode(c) + 'g').join(',')}`);
-      markDigested(state, actor, 'Enslaved Grave cards into Bag', tokens);
     }
   },
 
   // ======================= PATHWAY 14: TEMPERANCE (CHAINED) =======================
-  z14q9_prisoner(state, { actor, interactive, tokens }) {
-    if (actor.bag.length === 0) return;
-    if (interactive && actor.isHuman && actor.bag.length > 1) {
-      enqueuePending(state, {
-        type: 'CHOOSE_CARD',
-        subtype: 'PRISONER_RETURN_DRAW',
-        seat: actor.id,
-        count: 1,
-        zone: 'bag',
-        candidates: actor.bag.map(cardCode),
-        title: 'Prisoner — Return 1 Bag Card to Hand to Draw 2 from Deck'
-      });
-      return;
-    }
-    const c = actor.bag.pop();
-    actor.hand.push(c);
-    tokens.push(`${pCode(actor.id)}: -/${cardCode(c)}>+${cardCode(c)}`);
+  // P14S9 Prisoner (Reworked): Vow Restraint (no Swords/Wands attacks this round) to draw 2 cards immediately!
+  z14q9_prisoner(state, { actor, tokens }) {
+    actor.mods.prisonerRestraint = true;
     drawForPlayer(state, actor, 2, tokens);
+    tokens.push('restraint(noAtk)');
   },
 
   z14q8_lunatic(state, { actor, tokens }) {
-    actor.mods.doubleAttackSuit = true; // Next Sword or Wand hits TWICE!
+    actor.mods.doubleAttackSuit = true;
     tokens.push('doubleSwordWand');
   },
 
   z14q7_werewolf(state, { actor, tokens }) {
     const b = actor.hand.length <= 4 ? 3 : 2;
     actor.mods.trickBonus = (actor.mods.trickBonus || 0) + b;
-    tokens.push(`+${b}`);
+    actor.mods.werewolfWinDraw = true;
+    tokens.push(`+${b}, winDraw`);
   },
 
   z14q6_zombie(state, { actor, tokens }) {
-    actor.mods.zombieShield = true; // Immune to Swords valued <= 6
+    actor.mods.zombieShield = true;
     drawForPlayer(state, actor, 1, tokens);
     tokens.push('zombieShield(≤6)');
   },
 
-  z14q5_wraith(state, { actor, target, interactive, tokens }) {
+  // P14S5 Wraith: Possession — target opponent must play their next trick card randomly (or reveal Hand), draw 1 if they lose trick!
+  z14q5_wraith(state, { actor, target, tokens }) {
     if (!target) return;
     if (!target.mods?.purifyShield) {
-      target.mods.ascendLocked = true;
-      tokens.push(`${pCode(target.id)}: ascendLock`);
+      target.mods.possessedRandomPlay = true;
+      actor.mods.wraithTargetId = target.id;
+      if (target.hand.length > 0) {
+        state.revealed[`hand_${target.id}_for_${actor.id}`] = target.hand.map(cardCode);
+      }
+      tokens.push(`${pCode(target.id)}: possessed(randPlay)`);
     }
-    const res = applyHandDiscard(state, { actor, target, count: 1, allowHumanChoose: interactive && target.isHuman, autoResolveInterrupts: true, tokens });
-    if (res.needsChoice) enqueuePending(state, res.needsChoice);
-    markDigested(state, actor, `Possessed ${target.name}`, tokens);
   },
 
+  // P14S4 Puppet (Balance buff: removed self-discard penalty to fix Chained's 0.96 Mental Breaks!)
   z14q4_puppet(state, { actor, target, interactive, tokens }) {
-    if (!target || actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Puppet: Discard 1 Hand card to destroy 1 Bag & 1 Hand card from target.', {
-      type: 'PUPPET_RESOLVE',
-      actorId: actor.id,
-      targetId: target.id
-    });
-    if (deferred) return;
+    if (!target) return;
     applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
     const res = applyHandDiscard(state, { actor, target, count: 1, allowHumanChoose: interactive && target.isHuman, autoResolveInterrupts: true, tokens });
     if (res.needsChoice) enqueuePending(state, res.needsChoice);
-    markDigested(state, actor, 'Triggered Puppet Curse Doll', tokens);
   },
 
   z14q3_disciple_of_silence(state, { actor, target, tokens }) {
-    if (!target) return;
-    if (!target.mods?.purifyShield) {
+    if (target && !target.mods?.purifyShield) {
       target.abilityUsed = true;
       target.mods.silenced = true;
       tokens.push(`${pCode(target.id)}: silenced`);
     }
+    drawForPlayer(state, actor, 1, tokens);
   },
 
   z14q2_ancient_bane(state, { actor, interactive, tokens }) {
@@ -562,7 +563,9 @@ export const ABILITIES_B = {
     tokens.push('+2');
   },
 
+  // P14S1 Abomination (Balance buff: draws 1 card before tucking up to 2 into limit-5 Bag)
   z14q1_abomination(state, { actor, interactive, tokens }) {
+    drawForPlayer(state, actor, 1, tokens);
     actor.mods.maxBag = 5;
     tokens.push('maxBag=5');
     const canTuck = Math.min(2, actor.hand.length, 5 - actor.bag.length);
@@ -587,35 +590,32 @@ export const ABILITIES_B = {
       tucked.push(c);
     }
     if (tucked.length > 0) tokens.push(`${pCode(actor.id)}: ${tucked.map(c => '+/' + cardCode(c)).join(',')}`);
-    if (actor.bag.length >= 4) markDigested(state, actor, 'Held 4+ cards in Bag', tokens);
   },
 
   // ======================= PATHWAY 15: THE DEVIL (ABYSS) =======================
   z15q9_criminal(state, { actor, target, tokens }) {
     if (!target || target.mods?.handImmune || state.roundMods.globalImmunity) return;
     if (target.mods?.sunFloor && target.hand.length <= 3) return;
-    // Highest NUMBERED card (1..10), NOT Face Cards!
     const nums = target.hand.filter(isNumberCard).sort((a, b) => b.rank - a.rank);
     if (nums.length > 0) {
       const highest = nums[0];
       removeCardFromZone(target.hand, highest.uid);
       state.grave.unshift(highest);
       target.lostCardThisRound = true;
+      actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
       tokens.push(`${pCode(target.id)}: -${cardCode(highest)}`);
-      markDigested(state, actor, 'Forced highest numbered card discard', tokens);
     }
   },
 
   z15q8_unwinged_angel(state, { actor, tokens }) {
-    actor.mods.shieldOnce = true; // Next attack only, no counter-punch
+    actor.mods.shieldOnce = true;
     tokens.push('shieldOnce');
   },
 
   z15q7_serial_killer(state, { actor, target, tokens }) {
     if (!target) return;
-    const lowHand = target.hand.length <= 4;
-    const res = applyBagAttack(state, { actor, target, count: lowHand ? 2 : 1, autoResolveInterrupts: true, tokens });
-    if (lowHand || res.hits > 0) markDigested(state, actor, 'Struck target via Blood Trail', tokens);
+    const lowHand = target.hand.length <= 3;
+    applyBagAttack(state, { actor, target, count: lowHand ? 2 : 1, autoResolveInterrupts: true, tokens });
   },
 
   z15q6_devil(state, { actor, target, tokens }) {
@@ -624,46 +624,54 @@ export const ABILITIES_B = {
       const idx = randInt(state, target.hand.length);
       const stolen = target.hand.splice(idx, 1)[0];
       actor.hand.push(stolen);
+      trackGainedCards(actor, stolen);
       target.lostCardThisRound = true;
+      actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
       tokens.push(`${pCode(target.id)}: -${cardCode(stolen)}s>${pCode(actor.id)}`);
-      markDigested(state, actor, 'Stole Hand card via Desire', tokens);
     } else {
-      const res = applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
-      if (res.hits > 0) markDigested(state, actor, 'Destroyed Bag via Desire', tokens);
+      applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
     }
   },
 
-  z15q5_desire_apostle(state, { actor, interactive, tokens }) {
-    let hits = 0;
-    for (const o of getActiveOpponents(state, actor.id)) {
-      if (o.hand.length > actor.hand.length) {
-        const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: interactive && o.isHuman, autoResolveInterrupts: true, tokens });
-        if (res.needsChoice) enqueuePending(state, res.needsChoice);
-        if (res.dropped > 0 || res.needsChoice) hits++;
-      }
+  // P15S5 Desire Apostle: Temptation — Target opponent chooses: discard 1 Hand card OR let you draw 2!
+  z15q5_desire_apostle(state, { actor, target, interactive, tokens }) {
+    if (!target) return;
+    if (interactive && target.isHuman && target.hand.length > 0) {
+      enqueuePending(state, {
+        type: 'MODE_CHOICE',
+        subtype: 'TEMPTATION_CHOICE',
+        seat: target.id,
+        casterId: actor.id,
+        options: [
+          { key: 'discard', label: 'Discard 1 Hand card' },
+          { key: 'draw2', label: `Let ${actor.name} draw 2 cards` }
+        ],
+        title: `Desire Apostle (Temptation) — Choose Penalty vs ${actor.name}`
+      });
+      return;
     }
-    if (hits > 0) markDigested(state, actor, 'Triggered Temptation', tokens);
+    if (target.hand.length >= 2 && !target.mods?.handImmune) {
+      applyHandDiscard(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
+    } else {
+      drawForPlayer(state, actor, 2, tokens);
+      tokens.push('temptation(+2)');
+    }
   },
 
   z15q4_demon(state, { actor, interactive, tokens }) {
-    let tot = 0;
     for (const o of getActiveOpponents(state, actor.id)) {
       if (o.hand.length > 5) {
         const diff = o.hand.length - 5;
         const res = applyHandDiscard(state, { actor, target: o, count: diff, ignoreQueen: true, allowHumanChoose: interactive && o.isHuman, autoResolveInterrupts: true, tokens });
         if (res.needsChoice) enqueuePending(state, res.needsChoice);
-        tot += res.dropped + (res.needsChoice ? diff : 0);
       }
     }
-    if (tot > 0) markDigested(state, actor, 'Forced discard via Abyssal Filth', tokens);
   },
 
   z15q3_blatherer(state, { actor, target, tokens }) {
     if (!target) return;
-    applyHandDiscard(state, { actor, target, count: 2, isRandom: true, autoResolveInterrupts: true, tokens });
-    if (target.hand.length <= 2 || target.skipNextTurn) {
-      markDigested(state, actor, 'Reduced opponent to ≤2 Hand or skip', tokens);
-    }
+    const cnt = target.hand.length >= 5 ? 2 : 1;
+    applyHandDiscard(state, { actor, target, count: cnt, isRandom: true, autoResolveInterrupts: true, tokens });
   },
 
   z15q2_bloody_archduke(state, { actor, interactive, tokens }) {
@@ -673,13 +681,11 @@ export const ABILITIES_B = {
       actorId: actor.id
     });
     if (deferred) return;
-    let hits = 0;
     for (const o of getActiveOpponents(state, actor.id)) {
       if (o.hand.length <= 5) {
-        hits += applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens }).hits;
+        applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens });
       }
     }
-    if (hits > 0) markDigested(state, actor, 'Destroyed low-hand Bag(es) via Massacre', tokens);
   },
 
   z15q1_filthy_monarch(state, { actor, target, interactive, tokens }) {
@@ -701,9 +707,6 @@ export const ABILITIES_B = {
         actor.bag.push(tucked);
         tokens.push(`${pCode(actor.id)}: +/${cardCode(tucked)}`);
       }
-      markDigested(state, actor, 'Corrupted opponent to 0 cards', tokens);
-    } else if (target.hand.length <= 1 || target.skipNextTurn) {
-      markDigested(state, actor, 'Reduced opponent to ≤1 Hand', tokens);
     }
   },
 
@@ -711,14 +714,12 @@ export const ABILITIES_B = {
   z16q9_savant(state, { actor, tokens }) {
     actor.mods.savantSubtract = true;
     tokens.push('savantSub');
-    if (actor.bag.length >= 2) markDigested(state, actor, 'Held 2+ Bag cards with Savant', tokens);
   },
 
   z16q8_archaeologist(state, { actor, interactive, tokens }) {
     const n = Math.min(3, state.deck.length);
     if (n === 0) {
       drawForPlayer(state, actor, 1, tokens);
-      markDigested(state, actor, 'Excavated from Deck', tokens);
       return;
     }
     const bottom = state.deck.splice(state.deck.length - n, n);
@@ -732,7 +733,6 @@ export const ABILITIES_B = {
         zone: 'temp',
         cards: bottom.map(cardCode),
         candidates: bottom.map(cardCode),
-        markAct: true,
         title: 'Archaeologist — Choose 1 of Bottom 3 Deck Cards'
       });
       return;
@@ -740,35 +740,32 @@ export const ABILITIES_B = {
     bottom.sort((a, b) => (b.rank || 10) - (a.rank || 10));
     const pick = bottom.shift();
     actor.hand.push(pick);
+    trackGainedCards(actor, pick);
     state.deck.push(...bottom);
     tokens.push(`${pCode(actor.id)}: +${cardCode(pick)}`);
-    markDigested(state, actor, 'Excavated card from Deck bottom', tokens);
   },
 
   z16q7_appraiser(state, { actor, tokens }) {
     const hasFace = actor.hand.some(isFaceCard);
     drawForPlayer(state, actor, hasFace ? 2 : 1, tokens);
-    if (hasFace) markDigested(state, actor, 'Held a Face Card during Appraise', tokens);
   },
 
   z16q6_artisan(state, { actor, tokens }) {
-    actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
+    const hasFace = actor.hand.some(isFaceCard);
+    actor.mods.trickBonus = (actor.mods.trickBonus || 0) + (hasFace ? 2 : 1);
     drawForPlayer(state, actor, 1, tokens);
-    tokens.push('+2');
-    markDigested(state, actor, 'Activated Forge Artifact', tokens);
+    tokens.push(hasFace ? '+2(face)' : '+1');
   },
 
   z16q5_astronomer(state, { actor, tokens }) {
-    actor.mods.astronomerWild = true; // Aces = 1..9 in Bag AND 10s count as Aces in tricks!
+    actor.mods.astronomerWild = true;
     tokens.push('astroWild');
-    if (actor.hand.some(c => c.rank === 1 || c.rank === 10) || actor.bag.some(c => c.rank === 1 || c.rank === 10)) {
-      markDigested(state, actor, 'Aligned 10s & Aces', tokens);
-    }
   },
 
+  // P16S4 Alchemist: Philosopher's Alloy — Convert 1 Face Card in your Bag into a wildcard Number (1–9) for Ascension this turn!
   z16q4_alchemist(state, { actor, tokens }) {
-    actor.mods.countsAsTrump = true;
-    tokens.push('countsAsTrump');
+    actor.mods.alchemistFaceWild = true;
+    tokens.push('faceBagWild(1-9)');
   },
 
   z16q3_arcane_scholar(state, { actor, interactive, tokens }) {
@@ -792,11 +789,13 @@ export const ABILITIES_B = {
     const f = faces[0];
     removeCardFromZone(state.grave, f.uid);
     actor.hand.push(f);
+    actor.mods.pulledFromGrave = true;
+    trackGainedCards(actor, f);
     tokens.push(`${pCode(actor.id)}: +${cardCode(f)}g`);
   },
 
   z16q2_knowledge_moor(state, { actor, tokens }) {
-    actor.mods.knowledgeMoorKing = true; // Kings win tricks at value 10 AND reveal/steal!
+    actor.mods.knowledgeMoorKing = true;
     tokens.push('kingWin10');
   },
 
@@ -808,34 +807,35 @@ export const ABILITIES_B = {
   // ======================= PATHWAY 17: THE STAR (DARKNESS) =======================
   z17q9_sleepless(state, { actor, tokens }) {
     drawForPlayer(state, actor, 1, tokens);
-    actor.mods.nightOwlLastBonus = true; // +1 trick value ONLY if playing last!
+    actor.mods.nightOwlLastBonus = (actor.mods.nightOwlLastBonus || 0) + 1;
     tokens.push('nightOwl(+1 last)');
-    markDigested(state, actor, 'Used Night Owl', tokens);
   },
 
   z17q8_midnight_poet(state, { actor, target, tokens }) {
     if (!target || target.hand.length === 0 || target.mods?.handImmune || state.roundMods.globalImmunity) return;
     if (target.mods?.sunFloor && target.hand.length <= 3) return;
-    // Target opponent's HIGHEST card sleeps (discard highest, draw 1)
     const highest = [...target.hand].sort((a, b) => (b.rank || 15) - (a.rank || 15))[0];
     removeCardFromZone(target.hand, highest.uid);
     state.grave.unshift(highest);
     target.lostCardThisRound = true;
     tokens.push(`${pCode(target.id)}: -${cardCode(highest)}`);
     drawForPlayer(state, target, 1, tokens);
-    markDigested(state, actor, 'Triggered Lullaby', tokens);
   },
 
   z17q7_nightmare(state, { actor, target, tokens }) {
     if (!target) return;
-    const res = applyHandDiscard(state, { actor, target, count: 1, isRandom: true, autoResolveInterrupts: true, tokens });
-    if (res.dropped > 0) markDigested(state, actor, 'Disrupted opponent Hand via Nightmare', tokens);
+    applyHandDiscard(state, { actor, target, count: 1, isRandom: true, autoResolveInterrupts: true, tokens });
   },
 
-  z17q6_soul_assurer(state, { actor, tokens }) {
-    actor.mods.handImmune = true;
-    actor.mods.bagImmune = true;
-    tokens.push('imm');
+  // P17S6 Soul Assurer: Pacify target opponent's next Suit Action (turns it neutral) and gain +1 trick value if playing last!
+  z17q6_soul_assurer(state, { actor, target, tokens }) {
+    if (target && !target.mods?.purifyShield) {
+      target.mods.pacifiedNextSuit = true;
+      target.mods.pacifiedBy = actor.id;
+      tokens.push(`${pCode(target.id)}: pacifySuit`);
+    }
+    actor.mods.nightOwlLastBonus = (actor.mods.nightOwlLastBonus || 0) + 1;
+    tokens.push('+1(last)');
   },
 
   z17q5_spirit_warlock(state, { actor, tokens }) {
@@ -855,13 +855,13 @@ export const ABILITIES_B = {
     if (!target.mods?.purifyShield) {
       target.mods.ascendLocked = true;
       tokens.push(`${pCode(target.id)}: ascendLock`);
-      markDigested(state, actor, `Locked ${target.name}'s Bag/Ascension`, tokens);
     }
   },
 
   z17q2_servant_of_concealment(state, { actor, tokens }) {
     actor.mods.countsAsTrump = true;
-    tokens.push('countsAsTrump');
+    actor.mods.concealLastDraw = true;
+    tokens.push('countsAsTrump, lastDraw');
   },
 
   z17q1_knight_of_misfortune(state, { actor, interactive, tokens }) {
@@ -875,7 +875,10 @@ export const ABILITIES_B = {
 
   // ======================= PATHWAY 18: THE MOON (APOTHECARY) =======================
   z18q9_apothecary(state, { actor, interactive, tokens }) {
-    if (actor.bag.length === 0 || actor.hand.length === 0) return;
+    if (actor.bag.length === 0 || actor.hand.length === 0) {
+      if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
+      return;
+    }
     if (interactive && actor.isHuman) {
       enqueuePending(state, {
         type: 'FIGURINE_SWAP',
@@ -891,34 +894,58 @@ export const ABILITIES_B = {
     const fromH = actor.hand[hIdx];
     actor.bag[pIdx] = fromH;
     actor.hand[hIdx] = fromP;
+    trackGainedCards(actor, fromP);
     tokens.push(`${pCode(actor.id)}: /B↔H(${cardCode(fromP)}↔${cardCode(fromH)})`);
-    markDigested(state, actor, 'Swapped Hand & Bag via Herbalism', tokens);
+    if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
   },
 
+  // P18S8 Beast Tamer: Pull top of Grave (or draw 1 from Deck); if it's a Cup or Face Card, draw 1 extra card!
   z18q8_beast_tamer(state, { actor, tokens }) {
+    let gained = null;
     if (state.grave.length > 0) {
-      const top = state.grave.shift();
-      actor.hand.push(top);
-      tokens.push(`${pCode(actor.id)}: +${cardCode(top)}g`);
+      gained = state.grave.shift();
+      actor.hand.push(gained);
+      actor.mods.pulledFromGrave = true;
+      tokens.push(`${pCode(actor.id)}: +${cardCode(gained)}g`);
     } else {
-      drawForPlayer(state, actor, 1, tokens);
+      gained = drawForPlayer(state, actor, 1, tokens)[0] || null;
+    }
+    if (gained) {
+      trackGainedCards(actor, gained);
+      if (gained.type === 'minor' && (gained.suit === 'cups' || isFaceCard(gained))) {
+        drawForPlayer(state, actor, 1, tokens);
+      }
     }
   },
 
+  // P18S7 Vampire: Sanguine Drain — Force target opponent to reveal 1 Bag card; if Number card, +2 trick & draw 1 (if Cup, draw 2)!
   z18q7_vampire(state, { actor, target, tokens }) {
-    if (!target || target.mods?.bagImmune) return;
-    const pool = target.bag.filter(c => !isCardExiled(target, c));
-    if (pool.length === 0) return;
-    const stolen = pool[randInt(state, pool.length)];
-    removeCardFromZone(target.bag, stolen.uid);
-    actor.hand.push(stolen);
-    target.bagLostThisRound = true;
-    tokens.push(`${pCode(target.id)}: -/${cardCode(stolen)}s>${pCode(actor.id)}`);
-    markDigested(state, actor, `Blood Drained Bag card from ${target.name}`, tokens);
+    if (!target || target.bag.length === 0 || target.mods?.bagConcealed) return;
+    const rev = target.bag[randInt(state, target.bag.length)];
+    state.revealed[`bag1_${target.id}_for_${actor.id}`] = [cardCode(rev)];
+    tokens.push(`${pCode(target.id)}: /V(${cardCode(rev)})`);
+    if (rev.type === 'minor' && rev.suit === 'cups') {
+      actor.mods.vampireRevealedNum = true;
+      actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
+      drawForPlayer(state, actor, 2, tokens);
+      tokens.push('+2');
+    } else if (isNumberCard(rev)) {
+      actor.mods.vampireRevealedNum = true;
+      actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 2;
+      drawForPlayer(state, actor, 1, tokens);
+      tokens.push('+2');
+    }
   },
 
+  // P18S6 Potions Professor: Tuck 1 extra Hand card into Bag AND convert/reveal 1 Cup in Hand into +2 draw!
   z18q6_potions_professor(state, { actor, interactive, tokens }) {
     const maxP = actor.mods?.maxBag || 3;
+    const cupInHand = actor.hand.find(c => c.type === 'minor' && c.suit === 'cups');
+    if (cupInHand) {
+      actor.mods.elixirCupDrawn = true;
+      tokens.push(`${pCode(actor.id)}: V(${cardCode(cupInHand)})`);
+      drawForPlayer(state, actor, 2, tokens);
+    }
     if (actor.bag.length >= maxP || actor.hand.length === 0) return;
     if (interactive && actor.isHuman) {
       enqueuePending(state, {
@@ -928,7 +955,6 @@ export const ABILITIES_B = {
         count: 1,
         zone: 'hand',
         candidates: actor.hand.map(cardCode),
-        markAct: true,
         title: 'Potions Professor — Tuck 1 Extra Card into Bag'
       });
       return;
@@ -937,7 +963,6 @@ export const ABILITIES_B = {
     const c = actor.hand.splice(idx, 1)[0];
     actor.bag.push(c);
     tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}`);
-    markDigested(state, actor, 'Brewed extra Bag ingredient', tokens);
   },
 
   z18q5_scarlet_scholar(state, { actor, tokens }) {
@@ -956,7 +981,6 @@ export const ABILITIES_B = {
         count: 1,
         zone: 'bag',
         candidates: movable.map(cardCode),
-        markAct: true,
         title: `Shaman King — Swap 1 Bag Card with Top of Grave (${cardCode(state.grave[0])})`
       });
       return;
@@ -966,34 +990,29 @@ export const ABILITIES_B = {
     const gTop = state.grave.shift();
     actor.bag.push(gTop);
     state.grave.unshift(pCard);
+    actor.mods.pulledFromGrave = true;
     tokens.push(`${pCode(actor.id)}: -/${cardCode(pCard)}, +/${cardCode(gTop)}g`);
-    markDigested(state, actor, 'Swapped Bag card with Grave', tokens);
   },
 
-  z18q3_high_summoner(state, { actor, interactive, tokens }) {
-    const defs = state.grave.filter(c => c.type === 'minor' && (c.rank === 12 || c.rank === 13));
-    if (defs.length === 0) {
-      drawForPlayer(state, actor, 2, tokens);
-      return;
+  // P18S3 High Summoner: Peek top 4 of Deck — take ALL Face Cards into Hand and put rest back on top of Deck in any order!
+  z18q3_high_summoner(state, { actor, tokens }) {
+    const top4 = drawFromDeck(state, 4);
+    if (top4.length === 0) return;
+    tokens.push(`k^4: V(${top4.map(cardCode).join(',')})`);
+    const faces = top4.filter(isFaceCard);
+    const rest = top4.filter(c => !isFaceCard(c));
+    if (faces.length > 0) {
+      actor.hand.push(...faces);
+      trackGainedCards(actor, faces);
+      tokens.push(`${pCode(actor.id)}: ${faces.map(f => '+' + cardCode(f)).join(',')}`);
     }
-    if (interactive && actor.isHuman && defs.length > 1) {
-      enqueuePending(state, {
-        type: 'CHOOSE_CARD',
-        subtype: 'GRAVE_TO_HAND',
-        seat: actor.id,
-        count: 1,
-        zone: 'grave',
-        candidates: defs.map(cardCode),
-        markAct: true,
-        title: 'High Summoner — Pull 1 Knight or Queen from Grave'
-      });
-      return;
+    // Put the rest back on top of Deck sorted with most useful on top!
+    rest.sort((a, b) => (b.rank || 10) - (a.rank || 10));
+    state.deck.unshift(...rest);
+    if (faces.length === 0 && rest.length > 0) {
+      // Gentle floor so peeking 0 faces still cycles top card cleanly if low hand
+      if (actor.hand.length <= 3) drawForPlayer(state, actor, 1, tokens);
     }
-    const pulled = defs[0];
-    removeCardFromZone(state.grave, pulled.uid);
-    actor.hand.push(pulled);
-    tokens.push(`${pCode(actor.id)}: +${cardCode(pulled)}g`);
-    markDigested(state, actor, 'Summoned Face Card from Grave', tokens);
   },
 
   z18q2_life_giver(state, { actor, tokens }) {
@@ -1007,7 +1026,9 @@ export const ABILITIES_B = {
         const stolen = pool[randInt(state, pool.length)];
         removeCardFromZone(target.bag, stolen.uid);
         actor.hand.push(stolen);
+        trackGainedCards(actor, stolen);
         target.bagLostThisRound = true;
+        actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
         tokens.push(`${pCode(target.id)}: -/${cardCode(stolen)}s>${pCode(actor.id)}`);
       }
     }
@@ -1018,7 +1039,6 @@ export const ABILITIES_B = {
   z19q9_bard(state, { actor, target, tokens }) {
     drawForPlayer(state, actor, 1, tokens);
     if (target) drawForPlayer(state, target, 1, tokens);
-    markDigested(state, actor, 'Inspired self & opponent', tokens);
   },
 
   z19q8_light_suppliant(state, { actor, tokens }) {
@@ -1027,14 +1047,13 @@ export const ABILITIES_B = {
       tokens.push(`k^: V(${cardCode(d[0])})`);
       if (d[0].type === 'minor' && (d[0].suit === 'cups' || d[0].suit === 'pentacles')) {
         drawForPlayer(state, actor, 1, tokens);
-        markDigested(state, actor, 'Revealed Cup/Pentacle with Flash of Light', tokens);
       }
     }
   },
 
+  // P19S7 Solar High Priest (Balance trim: purifyShield without extra free draw)
   z19q7_solar_high_priest(state, { actor, tokens }) {
     actor.mods.purifyShield = true;
-    drawForPlayer(state, actor, 1, tokens);
     tokens.push('purify');
   },
 
@@ -1059,21 +1078,21 @@ export const ABILITIES_B = {
     const tC = target.hand[tIdx];
     actor.hand[aIdx] = tC;
     target.hand[tIdx] = aC;
+    trackGainedCards(actor, tC);
     tokens.push(`${pCode(actor.id)}↔${pCode(target.id)} H(${cardCode(aC)}↔${cardCode(tC)})`);
     drawForPlayer(state, actor, 1, tokens);
     drawForPlayer(state, target, 1, tokens);
-    markDigested(state, actor, 'Completed Notarized Pact', tokens);
   },
 
+  // P19S5 Priest of Light (Balance trim: sunFloor ≥3 without extra free draw)
   z19q5_priest_of_light(state, { actor, tokens }) {
     actor.mods.sunFloor = true;
-    drawForPlayer(state, actor, 1, tokens);
+    if (actor.hand.length <= 4) drawForPlayer(state, actor, 1, tokens);
     tokens.push('sunFloor(≥3)');
   },
 
   z19q4_unshadowed(state, { actor, target, interactive, tokens }) {
     if (!target) return;
-    // Ignores Page Traps, NOT Knights!
     const res = applyBagAttack(state, {
       actor,
       target,
@@ -1086,24 +1105,22 @@ export const ABILITIES_B = {
     });
     if (res.needsInterrupt) {
       enqueuePending(state, { type: 'INTERRUPT', source: 'unshadowed_spear', seat: target.id, attackerId: actor.id, attackType: 'sword', ignoreTraps: true, ...res.interruptInfo });
-      return;
     }
-    if (res.hits > 0) markDigested(state, actor, 'Destroyed opponent Bag with Unshadowed Spear', tokens);
   },
 
   z19q3_justice_mentor(state, { actor, tokens }) {
-    // Clear negative locks/debuffs on actor
     delete actor.mods.ascendLocked;
     delete actor.mods.silenced;
     delete actor.mods.trickPenalty;
     delete actor.mods.nonTrumpPenalty;
     delete actor.mods.forcedWeakPlay;
+    delete actor.mods.pacifiedNextSuit;
+    delete actor.mods.possessedRandomPlay;
     actor.skipNextTurn = false;
     tokens.push('clearLocks');
     for (const p of state.players) {
       if (!p.skippedThisRound) drawForPlayer(state, p, 1, tokens);
     }
-    markDigested(state, actor, 'Enacted Radiant Law', tokens);
   },
 
   z19q2_lightseeker(state, { actor, tokens }) {
@@ -1131,7 +1148,6 @@ export const ABILITIES_B = {
     if (target && target.hand.length > 0) {
       state.revealed[`hand_${target.id}_for_${actor.id}`] = target.hand.map(cardCode);
       tokens.push(`${pCode(target.id)}: V(${target.hand.map(cardCode).join(',')})`);
-      markDigested(state, actor, `Tracked ${target.name}'s Hand`, tokens);
     }
   },
 
@@ -1141,40 +1157,43 @@ export const ABILITIES_B = {
     const hasTrump = !!(ts && target.hand.some(c => getCardSuit(c) === ts));
     const res = applyHandDiscard(state, { actor, target, count: hasTrump ? 2 : 1, allowHumanChoose: interactive && target.isHuman, autoResolveInterrupts: true, tokens });
     if (res.needsChoice) enqueuePending(state, res.needsChoice);
-    if (res.dropped > 0 || res.needsChoice) markDigested(state, actor, 'Forced discard via Interrogator', tokens);
   },
 
   z20q6_judge(state, { actor, interactive, tokens }) {
+    actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
+    if (actor.hand.length <= 4) drawForPlayer(state, actor, 1, tokens);
     if (interactive && actor.isHuman) {
       enqueuePending(state, {
         type: 'FORBID_SUIT',
         seat: actor.id,
-        title: 'Judge Prohibition — Choose a Suit to Forbid This Trick'
+        title: 'Judge Prohibition — Choose a Suit to Forbid This Trick (+1 Trick Value)'
       });
       return;
     }
-    state.roundMods.forbidSuit = 'swords';
+    const ts = getCardSuit(state.trumpCard);
+    const forbid = (ts && ['swords', 'wands', 'pentacles', 'cups'].includes(ts)) ? ts : 'swords';
+    state.roundMods.forbidSuit = forbid;
     state.roundMods.forbidOwner = actor.id;
-    tokens.push('!forbid(S)');
-    markDigested(state, actor, 'Enforced Prohibition', tokens);
+    tokens.push(`!forbid(${forbid[0].toUpperCase()}), +1`);
   },
 
   z20q5_disciplinary_paladin(state, { actor, tokens }) {
-    state.roundMods.paladinLockOwner = actor.id; // Forbids 10-overrides & Face Cards for opponents only!
-    tokens.push('paladinLock');
-    markDigested(state, actor, 'Enforced Punishment', tokens);
+    state.roundMods.paladinLockOwner = actor.id;
+    actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 1;
+    drawForPlayer(state, actor, 1, tokens);
+    tokens.push('paladinLock, +1');
   },
 
   z20q4_imperative_mage(state, { actor, target, tokens }) {
     if (target && !target.mods?.purifyShield) {
-      target.abilityUsed = true; // Disables Sequence Ability ONLY (not Suit Actions!)
+      target.abilityUsed = true;
       tokens.push(`${pCode(target.id)}: lockAb`);
     }
     drawForPlayer(state, actor, 1, tokens);
   },
 
   z20q3_chaos_hunter(state, { actor, tokens }) {
-    state.roundMods.noTenOverride = true; // Cancels Trump overrides ONLY (base Trump Suit remains!)
+    state.roundMods.noTenOverride = true;
     drawForPlayer(state, actor, 1, tokens);
     tokens.push('no10Override');
   },
@@ -1197,7 +1216,7 @@ export const ABILITIES_B = {
 
   // ======================= PATHWAY 21: THE WORLD (MOTHER) =======================
   z21q9_planter(state, { actor, tokens }) {
-    actor.mods.planterPerCardLeeway = 1; // +1 leeway per Bag card (NOT Lawyer's keep-1!)
+    actor.mods.planterPerCardLeeway = 1;
     tokens.push('planterLeeway(+1/card)');
   },
 
@@ -1205,42 +1224,34 @@ export const ABILITIES_B = {
     if (state.grave.length > 0) {
       const c = state.grave.shift();
       actor.hand.push(c);
+      actor.mods.pulledFromGrave = true;
+      trackGainedCards(actor, c);
       tokens.push(`${pCode(actor.id)}: +${cardCode(c)}g`);
-      markDigested(state, actor, 'Recovered card from Grave', tokens);
     }
-    actor.mods.handShieldOnce = true; // Shield Hand once!
+    actor.mods.handShieldOnce = true;
     tokens.push('handShieldOnce');
   },
 
   z21q7_harvest_priest(state, { actor, tokens }) {
     const full = actor.bag.length >= 3;
     drawForPlayer(state, actor, full ? 2 : 1, tokens);
-    if (full) markDigested(state, actor, 'Harvested from 3-card Bag', tokens);
   },
 
-  z21q6_biologist(state, { actor, interactive, tokens }) {
-    if (actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Biologist: Discard 1 Hand card for +3 Trick Value (max 9).', {
-      type: 'SET_MODS',
-      actorId: actor.id,
-      mods: { trickBonusAdd: 3 }
-    });
-    if (deferred) return;
-    actor.mods.trickBonus = (actor.mods.trickBonus || 0) + 3;
-    tokens.push('+3');
+  // P21S6 Biologist: Increase Bag limit to 4, gain +1 trick value per Bag card (max +4)!
+  z21q6_biologist(state, { actor, tokens }) {
+    actor.mods.maxBag = Math.max(actor.mods.maxBag || 3, 4);
+    actor.mods.biologistBagBonus = true;
+    tokens.push(`maxBag=4, +${Math.min(4, actor.bag.length)}`);
   },
 
   z21q5_druid(state, { actor, tokens }) {
-    actor.mods.handImmune = true; // Shields Hand from Wands/Kings (NOT Bag!)
-    drawForPlayer(state, actor, 1, tokens);
+    actor.mods.handImmune = true;
     tokens.push('handImm');
   },
 
   z21q4_classical_alchemist(state, { actor, tokens }) {
     actor.mods.mathLeeway = Math.max(actor.mods.mathLeeway || 0, 2);
-    drawForPlayer(state, actor, 1, tokens);
     tokens.push('±2math');
-    if (actor.bag.length >= 2) markDigested(state, actor, 'Mutated Ascension math with 2+ Bag cards', tokens);
   },
 
   z21q3_pallbearer(state, { actor, tokens }) {
@@ -1249,14 +1260,13 @@ export const ABILITIES_B = {
     if (idx !== -1 && actor.bag.length < maxP) {
       const c = state.grave.splice(idx, 1)[0];
       actor.bag.push(c);
+      actor.mods.pulledFromGrave = true;
       tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}g`);
-      markDigested(state, actor, 'Moved Minor Arcana from Grave into Bag', tokens);
     }
   },
 
   z21q2_desolate_matriarch(state, { actor, interactive, tokens }) {
     const maxP = actor.mods?.maxBag || 3;
-    drawForPlayer(state, actor, 1, tokens);
     if (actor.bag.length < maxP && actor.hand.length > 0) {
       if (interactive && actor.isHuman) {
         enqueuePending(state, {
@@ -1266,7 +1276,6 @@ export const ABILITIES_B = {
           count: 1,
           zone: 'hand',
           candidates: actor.hand.map(cardCode),
-          markActOnFull3: true,
           title: 'Desolate Matriarch — Tuck 1 Extra Card into Bag'
         });
         return;
@@ -1275,7 +1284,6 @@ export const ABILITIES_B = {
       const c = actor.hand.splice(idx, 1)[0];
       actor.bag.push(c);
       tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}`);
-      if (actor.bag.length >= 3) markDigested(state, actor, 'Filled Bag to 3 cards', tokens);
     }
   },
 

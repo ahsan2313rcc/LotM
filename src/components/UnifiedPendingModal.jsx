@@ -170,17 +170,19 @@ export function UnifiedPendingModal({ state, pending, onCommand }) {
     );
   }
 
-  // 4. FORBID_SUIT
-  if (pending.type === 'FORBID_SUIT') {
+  // 4. FORBID_SUIT & CHOOSE_SUIT
+  if (pending.type === 'FORBID_SUIT' || pending.type === 'CHOOSE_SUIT') {
+    const isForbid = pending.type === 'FORBID_SUIT';
+    const suitsList = pending.suits?.length ? pending.suits : SUITS;
     return (
       <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
         <div className="bg-slate-900 border border-amber-500/70 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
           <h3 className="text-base font-bold text-amber-200 flex items-center gap-2">
-            <Lock className="w-4 h-4" /> {pending.title || 'Judge — Forbid a Suit'}
+            <Lock className="w-4 h-4" /> {pending.title || (isForbid ? 'Judge — Forbid a Suit' : 'Choose a Suit')}
           </h3>
           <div className="grid grid-cols-2 gap-3">
-            {SUITS.map(s => {
-              const cmd = `${sc}: FORBID(${suitCode(s)})`;
+            {suitsList.map(s => {
+              const cmd = `${sc}: ${isForbid ? 'FORBID' : 'SUIT'}(${suitCode(s)})`;
               return (
                 <button
                   key={s}
@@ -188,7 +190,7 @@ export function UnifiedPendingModal({ state, pending, onCommand }) {
                   className="py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 flex flex-col items-center gap-1"
                 >
                   <div className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
-                    <SuitIcon suit={s} className="w-4 h-4" /> {SUIT_META[s]?.label || s}
+                    <SuitIcon suit={s} className="w-4 h-4" /> {SUIT_META[s]?.name || SUIT_META[s]?.label || s}
                   </div>
                   <span className="text-[10px] font-mono text-amber-300">{cmd}</span>
                 </button>
