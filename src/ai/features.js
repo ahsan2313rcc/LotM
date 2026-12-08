@@ -112,21 +112,23 @@ function getCardUniqueId(c) {
 // [51..55] 5 Pathway & Sequence context (pathwayId/21, seq/9, canAscend, actingDone, casts/3)
 // [56..71] 16 Board Scalars (Hand, Cap, Bag, Deck, Grave, Trump, Lead, Opp Seqs/Hands, Round/50)
 const NN_HIGH_VAL_ABILITY_TAGS = new Set([
-  'z0q6_faceless', 'z0q1_attendant_of_mysteries',
+  'z0q1_attendant_of_mysteries',
   'z1q2_planeswalker',
-  'z3q7_witch', 'z3q6_pleasure', 'z3q5_affliction', 'z3q2_catastrophe',
+  'z3q7_witch', 'z3q6_pleasure', 'z3q5_affliction', 'z3q2_catastrophe', 'z3q1_apocalypse',
   'z4q2_duke_of_entropy',
   'z5q4_cataclysmic_interrer',
   'z6q7_cryptologist', 'z6q5_dream_stealer', 'z6q4_parasite', 'z6q2_trojan_horse_of_destiny', 'z6q1_worm_of_time',
-  'z7q5_reaper',
-  'z9q8_student_of_ratiocination', 'z9q6_polymath', 'z9q5_mysticism_magister', 'z9q2_wisdom_angel', 'z9q1_omniscient_eye',
+  'z7q6_conspirator', 'z7q5_reaper',
+  'z8q1_hand_of_god',
+  'z9q8_student_of_ratiocination', 'z9q6_polymath', 'z9q2_wisdom_angel', 'z9q1_omniscient_eye',
   'z10q1_snake_of_mercury',
-  'z11q8_telepathist', 'z11q2_discerner', 'z11q1_author',
+  'z11q8_telepathist', 'z11q6_hypnotist', 'z11q2_discerner', 'z11q1_author',
   'z13q6_spirit_guide', 'z13q4_undying', 'z13q1_pale_emperor',
-  'z14q9_prisoner',
-  'z15q6_devil', 'z15q1_filthy_monarch',
-  'z18q7_vampire', 'z18q2_life_giver', 'z18q1_beauty_goddess',
-  'z19q1_white_angel'
+  'z14q9_prisoner', 'z14q4_puppet',
+  'z15q7_serial_killer', 'z15q6_devil', 'z15q5_desire_apostle', 'z15q1_filthy_monarch',
+  'z17q1_knight_of_misfortune',
+  'z18q7_vampire', 'z18q1_beauty_goddess',
+  'z19q4_unshadowed', 'z19q1_white_angel'
 ]);
 
 // Schema v2 feature width: 88 base + 2 race/ability + 22 Chaos-in-hand = 112

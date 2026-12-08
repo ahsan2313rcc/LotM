@@ -93,45 +93,70 @@ const BAG_RISKY_ABILITY_TAGS = new Set([
   'z18q4_shaman_king'
 ]);
 
-// Abilities that force discarding a Hand card as part of their own effect — avoid when Hand <= 2
+// Abilities that genuinely net-reduce Hand (self-discard / Hand-to-Bag tuck) — avoid when Hand <= 2 to prevent 0-Hand Mental Break!
 const HAND_COST_ABILITY_TAGS = new Set([
-  'z1q9_apprentice',
-  'z4q7_briber',
-  'z6q9_marauder',
-  'z6q2_trojan_horse_of_destiny',
-  'z9q5_mysticism_magister',
-  'z9q1_omniscient_eye',
-  'z11q1_author',
-  'z13q8_gravedigger',
+  'z2q7_warlock',
+  'z2q1_knowledge_emperor',
+  'z7q7_pyromaniac',
+  'z12q7_shadow_ascetic',
+  'z12q6_rose_bishop',
   'z14q1_abomination',
-  'z15q1_filthy_monarch',
+  'z15q2_bloody_archduke',
   'z18q6_potions_professor',
   'z21q2_desolate_matriarch'
 ]);
 
-// High-velocity draw-2 / direct-Bag-tuck / free-Ascension abilities worth Sanity Recasting even after digestion!
+// High-velocity net-positive draw-2+ / direct-Bag-tuck / AoE abilities worth Sanity Recasting after digestion!
 const RECAST_VELOCITY_ABILITY_TAGS = new Set([
   'z0q1_attendant_of_mysteries',
-  'z4q7_briber',
+  'z3q1_apocalypse',
   'z4q2_duke_of_entropy',
-  'z5q7_seafarer',
   'z8q3_silver_knight',
-  'z9q5_mysticism_magister',
   'z9q1_omniscient_eye',
+  'z10q8_robot',
   'z10q1_snake_of_mercury',
   'z11q1_author',
-  'z12q9_secrets_suppliant',
-  'z12q6_rose_bishop',
-  'z12q1_dark_angel',
+  'z12q3_trinity_templar',
+  'z13q4_undying',
   'z13q1_pale_emperor',
   'z14q9_prisoner',
   'z14q1_abomination',
   'z15q1_filthy_monarch',
+  'z17q1_knight_of_misfortune',
   'z18q6_potions_professor',
   'z18q3_high_summoner',
   'z19q1_white_angel',
+  'z21q7_harvest_priest',
   'z21q3_pallbearer',
   'z21q2_desolate_matriarch'
+]);
+
+// Abilities whose primary payoff requires a non-empty, unshielded target Bag
+const BAG_TARGET_ABILITY_TAGS = new Set([
+  'z3q7_witch',
+  'z5q4_cataclysmic_interrer',
+  'z6q7_cryptologist',
+  'z6q2_trojan_horse_of_destiny',
+  'z7q6_conspirator',
+  'z7q5_reaper',
+  'z8q4_demon_hunter',
+  'z8q1_hand_of_god',
+  'z14q4_puppet',
+  'z15q7_serial_killer',
+  'z15q2_bloody_archduke',
+  'z18q7_vampire',
+  'z18q1_beauty_goddess',
+  'z19q4_unshadowed'
+]);
+
+// Abilities whose primary payoff requires cards in Grave
+const GRAVE_REQ_ABILITY_TAGS = new Set([
+  'z1q2_planeswalker',
+  'z12q6_rose_bishop',
+  'z13q6_spirit_guide',
+  'z13q4_undying',
+  'z13q1_pale_emperor',
+  'z21q3_pallbearer'
 ]);
 
 // Major Arcana that disrupt the caster's own Bag (never cast or play into Trick if Bag is Ascension-ready!)
@@ -543,9 +568,9 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
   const needsHoardRank = (r) => pl.seq <= 5 && r >= 1 && r <= 3 && r <= pl.seq && ownRankCounts[r] === 0;
   const isSoleHoardRank = (r) => pl.seq <= 5 && r >= 1 && r <= 3 && r <= pl.seq && ownRankCounts[r] === 1;
 
-  // Precompute whether D6 has a matching Number Pair in Hand (Pathway 10 Seq 9/8 Acting Condition)
+  // Precompute whether D6 has a matching Number Pair in Hand (Pathway 10 Seq 8 Robot Acting Condition)
   let pairRankToProtect = null;
-  if (depth >= 6 && !pl.actingDone && pl.pathwayId === 10 && (pl.seq === 9 || pl.seq === 8)) {
+  if (depth >= 6 && !pl.actingDone && pl.pathwayId === 10 && pl.seq === 8) {
     const cnts = {};
     for (const c of pl.hand) if (c.type === 'minor' && c.rank <= 10) cnts[c.rank] = (cnts[c.rank] || 0) + 1;
     const hit = Object.entries(cnts).find(([, v]) => v === 2);
@@ -869,7 +894,16 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
     if (state.phase === 'TRICK') {
       if (opt.category === 'ability') {
         const tag = opt.meta?.tag;
-        const tgtBonus = (depth >= 5 && opps.length > 1 && opt.meta?.targetId === topLeader) ? 16 : 0;
+        const tgtObj = opt.meta?.targetId != null ? state.players[opt.meta.targetId] : null;
+        let tgtBonus = (depth >= 5 && opps.length > 1 && opt.meta?.targetId === topLeader) ? 16 : 0;
+        if (depth >= 5 && tgtObj) {
+          const tgtHasBag = tgtObj.bag.length > 0 && !tgtObj.mods?.bagImmune;
+          if (BAG_TARGET_ABILITY_TAGS.has(tag)) {
+            tgtBonus += tgtHasBag ? 22 : -18;
+          } else if (tgtObj.hand.length > 0) {
+            tgtBonus += Math.min(10, tgtObj.hand.length * 2);
+          }
+        }
         if (depth === 2) {
           score = !pl.actingDone ? 65 : -30;
         } else if (depth >= 6) {
@@ -893,7 +927,52 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
             (pl.actingDone && !isKeyForSeq(state.grave[0], pl.seq, pl.bag, pl.mods))
           );
           const lowHandCost = HAND_COST_ABILITY_TAGS.has(tag) && pl.hand.length <= 2;
-          if (riskyBag || badBizarro || lowHandCost) {
+
+          // Precondition checks for Sanity Recast (after digestion, casting costs 1 Hand card!)
+          let wastedRecast = false;
+          if (pl.actingDone) {
+            if (BAG_TARGET_ABILITY_TAGS.has(tag)) {
+              const isAoe = tag === 'z5q4_cataclysmic_interrer' || tag === 'z15q2_bloody_archduke';
+              const hasValidBagTgt = isAoe
+                ? opps.some(o => o.bag.length > 0 && !o.mods?.bagImmune)
+                : !!(tgtObj && tgtObj.bag.length > 0 && !tgtObj.mods?.bagImmune && !(tag === 'z18q7_vampire' && tgtObj.mods?.bagConcealed));
+              if (!hasValidBagTgt && tag !== 'z14q4_puppet' && tag !== 'z7q5_reaper' && tag !== 'z7q6_conspirator') {
+                wastedRecast = true;
+              }
+            }
+            if (GRAVE_REQ_ABILITY_TAGS.has(tag)) {
+              if (state.grave.length === 0) wastedRecast = true;
+              else if ((tag === 'z1q2_planeswalker' || tag === 'z13q1_pale_emperor' || tag === 'z21q3_pallbearer') && !state.grave.some(c => c.type === 'minor' && c.rank <= 10)) {
+                wastedRecast = true;
+              }
+            }
+            if (tag === 'z18q6_potions_professor' && (!pl.hand.some(c => c.type === 'minor' && c.suit === 'cups') || pl.bag.length >= maxP || bagAlreadyValid)) {
+              wastedRecast = true;
+            }
+            if ((tag === 'z21q2_desolate_matriarch' || tag === 'z13q1_pale_emperor' || tag === 'z21q3_pallbearer') && (pl.bag.length >= maxP || bagAlreadyValid)) {
+              wastedRecast = true;
+            }
+            if (tag === 'z14q1_abomination' && bagAlreadyValid) wastedRecast = true;
+            if (tag === 'z10q8_robot') {
+              const ranks = new Set();
+              let pairOrRun = false;
+              for (const c of pl.hand) {
+                if (c.type === 'minor' && c.rank <= 10) {
+                  if (ranks.has(c.rank)) { pairOrRun = true; break; }
+                  ranks.add(c.rank);
+                }
+              }
+              if (!pairOrRun) {
+                for (const r of ranks) if (ranks.has(r + 1)) { pairOrRun = true; break; }
+              }
+              if (!pairOrRun) wastedRecast = true;
+            }
+            if (tag === 'z21q7_harvest_priest' && pl.bag.length < 3) wastedRecast = true;
+            if (tag === 'z11q6_hypnotist' && (!tgtObj || tgtObj.hand.length < 5)) wastedRecast = true;
+            if (tag === 'z12q3_trinity_templar' && pl.hand.length < 4) wastedRecast = true;
+          }
+
+          if (riskyBag || badBizarro || lowHandCost || wastedRecast) {
             score = -500;
           } else if (!pl.actingDone) {
             score = 195 + tgtBonus;
@@ -1080,7 +1159,9 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
       );
       const gambleDigests = depth >= 6 && !pl.actingDone && (
         (pl.pathwayId === 0 && pl.seq === 9) ||
-        (pl.pathwayId === 9 && (pl.seq === 9 || pl.seq === 2))
+        (pl.pathwayId === 1 && pl.seq === 7) ||
+        (pl.pathwayId === 9 && pl.seq === 9) ||
+        (pl.pathwayId === 10 && pl.seq === 7)
       );
       if (opt.cmd.endsWith('?0')) {
         if (depth === 2) score = 60;
