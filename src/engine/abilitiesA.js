@@ -145,14 +145,18 @@ function hasPairOrRunInHand(hand) {
 export const ABILITIES_A = {
   // ======================= PATHWAY 0: THE FOOL (SEER) =======================
   z0q9_seer(state, { actor, interactive, tokens }) {
-    if (state.deck.length < 2) return;
+    if (state.deck.length < 2) {
+      drawForPlayer(state, actor, 1, tokens);
+      return;
+    }
     if (interactive && actor.isHuman) {
       enqueuePending(state, {
         type: 'DECK_REORDER',
         seat: actor.id,
         count: 2,
+        drawAfter: 1,
         cards: state.deck.slice(0, 2).map(cardCode),
-        title: 'Seer Divination — Reorder Top 2 Deck Cards'
+        title: 'Seer Divination — Reorder Top 2 Deck Cards (Then Draw Top)'
       });
       return;
     }
@@ -161,6 +165,7 @@ export const ABILITIES_A = {
     state.deck.unshift(...top2);
     const after = top2.map(cardCode).join(',');
     tokens.push(before !== after ? `k^${boardState(`${before}>${after}`)}` : `k^: V(${after})`);
+    drawForPlayer(state, actor, 1, tokens);
   },
 
   // P0S8 Clown: Active swap 1 Hand card with 1 Bag card; newly tucked Bag card is protected until end of turn
@@ -273,9 +278,30 @@ export const ABILITIES_A = {
     tokens.push(`k^5: V(${revealed.map(cardCode).join(',')})`);
     const majors = revealed.filter(c => c.type === 'major');
     if (majors.length === 0) {
-      // No Major Arcana in top 5: all 5 go to Grave
-      state.grave.unshift(...revealed);
-      tokens.push(`g+: ${revealed.map(cardCode).join(',')}`);
+      // No Major Arcana in top 5: take 1 revealed card into Hand, rest go to Grave
+      if (interactive && actor.isHuman && revealed.length > 1) {
+        state.grave.unshift(...revealed);
+        enqueuePending(state, {
+          type: 'CHOOSE_CARD',
+          subtype: 'GRAVE_TO_HAND',
+          seat: actor.id,
+          count: 1,
+          zone: 'grave',
+          candidates: revealed.map(cardCode),
+          title: 'Miracle Invoker — No Major Revealed; Take 1 Card into Hand'
+        });
+        return;
+      }
+      const best = [...revealed].sort((a, b) => {
+        const sa = a.rank === 10 ? 100 : a.rank === actor.seq ? 80 : (a.rank || 0);
+        const sb = b.rank === 10 ? 100 : b.rank === actor.seq ? 80 : (b.rank || 0);
+        return sb - sa;
+      })[0];
+      const rest = revealed.filter(c => c.uid !== best.uid);
+      actor.hand.push(best);
+      trackGainedCards(actor, best);
+      if (rest.length > 0) state.grave.unshift(...rest);
+      tokens.push(`${pCode(actor.id)}: +${cardCode(best)}, g+: ${rest.map(cardCode).join(',')}`);
       return;
     }
     if (interactive && actor.isHuman && majors.length > 1) {
@@ -427,7 +453,7 @@ export const ABILITIES_A = {
     }
   },
 
-  z1q3_wanderer(state, { tokens }) {
+  z1q3_wanderer(state, { actor, tokens }) {
     const idx = state.grave.findIndex(c => c.type === 'minor');
     if (idx !== -1 && state.trumpCard) {
       const gCard = state.grave.splice(idx, 1)[0];
@@ -436,6 +462,7 @@ export const ABILITIES_A = {
       state.roundMods.trumpChanged = true;
       tokens.push(`T=${cardCode(gCard)}`);
     }
+    drawForPlayer(state, actor, 1, tokens);
   },
 
   z1q2_planeswalker(state, { actor, tokens }) {
@@ -449,9 +476,10 @@ export const ABILITIES_A = {
     }
   },
 
-  z1q1_key_of_stars(state, { tokens }) {
+  z1q1_key_of_stars(state, { actor, tokens }) {
     state.roundMods.spatialLock = true;
     tokens.push('spatialLock');
+    drawForPlayer(state, actor, 2, tokens);
   },
 
   // ======================= PATHWAY 2: HIGH PRIESTESS (HERMIT) =======================
@@ -467,10 +495,10 @@ export const ABILITIES_A = {
         topDeck: cardCode(topD),
         botGrave: cardCode(botG),
         options: [
-          { key: 'swap', label: `Swap Deck Top (${cardCode(topD)}) ↔ Grave Bottom (${cardCode(botG)})` },
-          { key: 'keep', label: `Keep Deck Top (${cardCode(topD)})` }
+          { key: 'swap', label: `Swap Deck Top (${cardCode(topD)}) ↔ Grave Bottom (${cardCode(botG)}), Then Draw 1` },
+          { key: 'keep', label: `Keep Deck Top (${cardCode(topD)}) & Draw It` }
         ],
-        title: 'Mystery Pryer — Swap Deck Top with Grave Bottom?'
+        title: 'Mystery Pryer — Swap Deck Top with Grave Bottom? (Then Draw 1)'
       });
       return;
     }
@@ -487,6 +515,7 @@ export const ABILITIES_A = {
     } else {
       tokens.push(`k^: V(${cardCode(topD)})`);
     }
+    drawForPlayer(state, actor, 1, tokens);
   },
 
   // P2S8 Melee Scholar: Ignore Knights & Queens and gain +1 trick value (max 9)
@@ -497,14 +526,17 @@ export const ABILITIES_A = {
   },
 
   z2q7_warlock(state, { actor, target, interactive, tokens }) {
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Warlock: Discard 1 Hand card to trigger Pentacle + Sword.', {
-      type: 'WARLOCK_RESOLVE',
-      actorId: actor.id,
-      targetId: target?.id ?? null
-    });
-    if (deferred) return;
     resolveSuitAction(state, 'pentacles', { actor, target, tokens });
-    if (target) resolveSuitAction(state, 'swords', { actor, target, tokens });
+    if (target) {
+      resolveSuitAction(state, 'swords', {
+        actor,
+        target,
+        allowInterrupt: interactive && target.isHuman,
+        autoResolveInterrupts: !interactive || !target.isHuman,
+        allowHumanChoose: interactive && target.isHuman,
+        tokens
+      });
+    }
   },
 
   // P2S6 Scrolls Professor: Reveal top of Deck & immediately activate its Suit Action or Major Chaos Event!
@@ -558,6 +590,7 @@ export const ABILITIES_A = {
         tokens.push(`${pCode(o.id)}: V(${cardCode(rev)})`);
       }
     }
+    drawForPlayer(state, actor, 1, tokens);
     tokens.push('+2');
   },
 
@@ -576,7 +609,7 @@ export const ABILITIES_A = {
       });
       return;
     }
-    const aIdx = randInt(state, actor.hand.length);
+    const aIdx = pickWorstCardIdx(actor.hand, actor.seq);
     const tIdx = randInt(state, target.hand.length);
     const aC = actor.hand[aIdx];
     const tC = target.hand[tIdx];
@@ -588,13 +621,10 @@ export const ABILITIES_A = {
 
   z2q1_knowledge_emperor(state, { actor, interactive, tokens }) {
     const majors = state.grave.filter(c => c.type === 'major');
-    if (majors.length === 0 || actor.hand.length === 0) return;
-    const deferred = selfDiscardHelper(state, actor, 1, interactive, tokens, 'Knowledge Emperor: Discard 1 card to pull a Major Arcana from Grave.', {
-      type: 'GRAVE_MAJOR_PICK',
-      actorId: actor.id,
-      fallbackDraw: 0
-    });
-    if (deferred) return;
+    if (majors.length === 0) {
+      drawForPlayer(state, actor, 2, tokens);
+      return;
+    }
     if (interactive && actor.isHuman && majors.length > 1) {
       enqueuePending(state, {
         type: 'CHOOSE_CARD',

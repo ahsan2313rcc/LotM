@@ -113,7 +113,8 @@ function getCardUniqueId(c) {
 // [56..71] 16 Board Scalars (Hand, Cap, Bag, Deck, Grave, Trump, Lead, Opp Seqs/Hands, Round/50)
 const NN_HIGH_VAL_ABILITY_TAGS = new Set([
   'z0q1_attendant_of_mysteries',
-  'z1q2_planeswalker',
+  'z1q2_planeswalker', 'z1q1_key_of_stars',
+  'z2q7_warlock', 'z2q1_knowledge_emperor',
   'z3q7_witch', 'z3q6_pleasure', 'z3q5_affliction', 'z3q2_catastrophe', 'z3q1_apocalypse',
   'z4q2_duke_of_entropy',
   'z5q4_cataclysmic_interrer',
@@ -124,7 +125,7 @@ const NN_HIGH_VAL_ABILITY_TAGS = new Set([
   'z10q1_snake_of_mercury',
   'z11q8_telepathist', 'z11q6_hypnotist', 'z11q2_discerner', 'z11q1_author',
   'z13q6_spirit_guide', 'z13q4_undying', 'z13q1_pale_emperor',
-  'z14q9_prisoner', 'z14q4_puppet',
+  'z14q4_puppet',
   'z15q7_serial_killer', 'z15q6_devil', 'z15q5_desire_apostle', 'z15q1_filthy_monarch',
   'z17q1_knight_of_misfortune',
   'z18q7_vampire', 'z18q1_beauty_goddess',

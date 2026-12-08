@@ -95,8 +95,6 @@ const BAG_RISKY_ABILITY_TAGS = new Set([
 
 // Abilities that genuinely net-reduce Hand (self-discard / Hand-to-Bag tuck) — avoid when Hand <= 2 to prevent 0-Hand Mental Break!
 const HAND_COST_ABILITY_TAGS = new Set([
-  'z2q7_warlock',
-  'z2q1_knowledge_emperor',
   'z7q7_pyromaniac',
   'z12q7_shadow_ascetic',
   'z12q6_rose_bishop',
@@ -109,6 +107,8 @@ const HAND_COST_ABILITY_TAGS = new Set([
 // High-velocity net-positive draw-2+ / direct-Bag-tuck / AoE abilities worth Sanity Recasting after digestion!
 const RECAST_VELOCITY_ABILITY_TAGS = new Set([
   'z0q1_attendant_of_mysteries',
+  'z1q1_key_of_stars',
+  'z2q1_knowledge_emperor',
   'z3q1_apocalypse',
   'z4q2_duke_of_entropy',
   'z8q3_silver_knight',
@@ -119,7 +119,6 @@ const RECAST_VELOCITY_ABILITY_TAGS = new Set([
   'z12q3_trinity_templar',
   'z13q4_undying',
   'z13q1_pale_emperor',
-  'z14q9_prisoner',
   'z14q1_abomination',
   'z15q1_filthy_monarch',
   'z17q1_knight_of_misfortune',

@@ -528,7 +528,7 @@ export const ABILITIES_B = {
   // P14S9 Prisoner (Reworked): Vow Restraint (no Swords/Wands attacks this round) to draw 2 cards immediately!
   z14q9_prisoner(state, { actor, tokens }) {
     actor.mods.prisonerRestraint = true;
-    drawForPlayer(state, actor, 2, tokens);
+    drawForPlayer(state, actor, actor.hand.length <= 3 ? 2 : 1, tokens);
     tokens.push('restraint(noAtk)');
   },
 
@@ -591,9 +591,8 @@ export const ABILITIES_B = {
     tokens.push('+2');
   },
 
-  // P14S1 Abomination (Balance buff: draws 1 card before tucking up to 2 into limit-5 Bag)
+  // P14S1 Abomination: Raise Bag limit to 5 and tuck up to 2 Hand cards into Bag
   z14q1_abomination(state, { actor, interactive, tokens }) {
-    drawForPlayer(state, actor, 1, tokens);
     actor.mods.maxBag = 5;
     tokens.push('maxBag=5');
     const canTuck = Math.min(2, actor.hand.length, 5 - actor.bag.length);

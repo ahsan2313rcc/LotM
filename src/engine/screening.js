@@ -105,7 +105,7 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
 
   const checks = {
     // Pathway 0: The Fool
-    z0q9_seer: () => cardCode(after.deck[0]) === 'S6' && cardCode(after.deck[1]) === 'C2',
+    z0q9_seer: () => dH0 === 1 && cardCode(after.deck[0]) === 'C2',
     z0q8_clown: () => !!a0.mods.protectedBagUid && dH0 === 0 && dP0 === 0 && net.includes('prot'),
     z0q7_magician: () => a0.mods.trickBonus === 3 && !!a0.mods.countsAsTrump,
     z0q6_faceless: () => !!a0.mods.disguiseSuit && net.includes('disguise('),
@@ -122,20 +122,20 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z1q6_scribe: () => dH0 === 1, // top grave P7 -> Pentacles draw 1
     z1q5_traveler: () => !!a0.mods.handImmune && !!a0.mods.bagImmune,
     z1q4_secrets_sorcerer: () => a0.exiledBagUids.length === 1,
-    z1q3_wanderer: () => trumpChanged && cardCode(after.trumpCard) === 'P7',
+    z1q3_wanderer: () => trumpChanged && cardCode(after.trumpCard) === 'P7' && dH0 === 1,
     z1q2_planeswalker: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'P9'), // numbered 9, NOT WN(12) or CQ(13)!
-    z1q1_key_of_stars: () => !!after.roundMods.spatialLock,
+    z1q1_key_of_stars: () => !!after.roundMods.spatialLock && dH0 === 2,
 
     // Pathway 2: The High Priestess
-    z2q9_mystery_pryer: () => net.includes('k^') || cardCode(after.deck[0]) !== cardCode(before.deck[0]),
+    z2q9_mystery_pryer: () => dH0 === 1 && (net.includes('k^') || cardCode(after.deck[0]) !== cardCode(before.deck[0])),
     z2q8_melee_scholar: () => a0.mods.trickBonus === 1 && !!a0.mods.meleeIgnoreFace,
-    z2q7_warlock: () => dH0 === 0 && dP1 === -1, // -1 discard, +1 pentacle, -1 opp bag
+    z2q7_warlock: () => dH0 === 1 && dP1 === -1, // +1 pentacle, -1 opp bag (no self-discard)
     z2q6_scrolls_professor: () => net.includes('k^: V(C2)') && dH0 === 1, // top deck C2 -> Cups Suit Action pulls top grave (C2) into hand
     z2q5_constellations_master: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'X10'),
     z2q4_mysticologist: () => dH0 === 1 && !!a0.mods.skipRecycle,
-    z2q3_clairvoyant: () => a0.mods.trickBonus === 2 && !!after.revealed.hand1_1_for_0 && !!after.revealed.hand1_2_for_0,
+    z2q3_clairvoyant: () => a0.mods.trickBonus === 2 && dH0 === 1 && !!after.revealed.hand1_1_for_0 && !!after.revealed.hand1_2_for_0,
     z2q2_sage: () => dH0 === 0 && dH1 === 0 && net.includes('↔'),
-    z2q1_knowledge_emperor: () => dH0 === 0 && a0.hand.some(c => cardCode(c) === 'X14'),
+    z2q1_knowledge_emperor: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'X14'),
 
     // Pathway 3: The Empress
     z3q9_assassin: () => a0.mods.trickBonus === 2 && !!a0.mods.assassinSwordDraw,
@@ -259,7 +259,7 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z13q1_pale_emperor: () => dP0 === 1 && dG === -1, // bag had 2 -> max 3 so adds 1 numbered card
 
     // Pathway 14: Temperance
-    z14q9_prisoner: () => dH0 === 2 && !!a0.mods.prisonerRestraint,
+    z14q9_prisoner: () => dH0 === 1 && !!a0.mods.prisonerRestraint,
     z14q8_lunatic: () => !!a0.mods.doubleAttackSuit && !a0.mods.doubleSuit,
     z14q7_werewolf: () => a0.mods.trickBonus === 2 && !!a0.mods.werewolfWinDraw, // 6 hand cards -> +2
     z14q6_zombie: () => !!a0.mods.zombieShield && !a0.mods.bagImmune && dH0 === 1,
@@ -267,7 +267,7 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z14q4_puppet: () => dH0 === 0 && dP1 === -1 && dH1 === -1, // no self-discard
     z14q3_disciple_of_silence: () => a1.abilityUsed && !!a1.mods.silenced && dH0 === 1,
     z14q2_ancient_bane: () => dH1 === -1 && dH2 === -1 && a0.mods.trickBonus === 2,
-    z14q1_abomination: () => a0.mods.maxBag === 5 && dP0 === 2 && dH0 === -1, // +1 draw, -2 tucked = -1 net
+    z14q1_abomination: () => a0.mods.maxBag === 5 && dP0 === 2 && dH0 === -2, // 2 tucked into limit-5 Bag
 
     // Pathway 15: The Devil
     z15q9_criminal: () => dH1 === -1 && cardCode(after.grave[0]) === 'C9', // highest numbered card

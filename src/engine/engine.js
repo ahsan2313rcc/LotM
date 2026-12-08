@@ -969,7 +969,9 @@ export function step(prevState, commandStr, opts = {}) {
       state.deck = [...reordered, ...state.deck.slice(cnt)];
       advancePendingQueue(state);
       const afterCodes = reordered.map(cardCode).join(',');
-      appendOut(state, outLines, `${pCode(actor.id)}: ORD(${afterCodes}) (k^${boardState(`${beforeCodes}>${afterCodes}`)})`);
+      if (pi.drawAfter > 0) drawForPlayer(state, actor, pi.drawAfter, tokens);
+      const extra = tokens.length ? `, ${tokens.join(', ')}` : '';
+      appendOut(state, outLines, `${pCode(actor.id)}: ORD(${afterCodes}) (k^${boardState(`${beforeCodes}>${afterCodes}`)}${extra})`);
       return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
     }
 
@@ -1112,6 +1114,7 @@ export function step(prevState, commandStr, opts = {}) {
         } else {
           tokens.push(`k^: V(${pi.topDeck})`);
         }
+        drawForPlayer(state, actor, 1, tokens);
       } else if (pi.subtype === 'STUDENT_PICK') {
         const target = state.players[pi.targetId];
         const cOpp = removeCardFromZone(actor.hand, pi.oppCard) || removeCardFromZone(target?.hand || [], pi.oppCard) || null;

@@ -37,14 +37,14 @@ const PATHWAYS = [
     playstyle: 'Divination, figurines, disguise, marionettes & miracle projections.',
     chaosTag: 'ch_0_fool', chaosTiming: 'Trick', chaosDesc: 'Swap the center Trump Card with 1 Hand card.',
     seqs: {
-      9: { name: 'Seer', ability: 'Peek & reorder the top 2 Deck cards.', acting: 'Win trick, win Gamble, or draft/play Trump.', tag: 'z0q9_seer' },
+      9: { name: 'Seer', ability: 'Peek & reorder the top 2 Deck cards, then draw 1.', acting: 'Win trick, win Gamble, or draft/play Trump.', tag: 'z0q9_seer' },
       8: { name: 'Clown', ability: 'Paper Figurine: Swap 1 Hand ↔ 1 Bag card; the new Bag card is protected this round.', acting: 'Block an attack; or use ability + lose 0 Bag cards.', tag: 'z0q8_clown' },
       7: { name: 'Magician', ability: 'Illusion: Next trick card gets +3 value (max 9) and counts as Trump.', acting: 'Win trick with a boosted card or without playing a 10.', tag: 'z0q7_magician' },
       6: { name: 'Faceless', ability: 'Disguise: Declare a Suit for your next trick card (applies to Lead, Trump & Suit Action).', acting: 'Use ability + play the disguised card or win trick.', tag: 'z0q6_faceless' },
       5: { name: 'Marionettist', ability: 'Marionette: Target discards 1 random Hand card and gets -2 trick value.', acting: 'Force a Hand loss + win trick (or end with more Hand than a rival).', tag: 'z0q5_marionettist' },
       4: { name: 'Bizarro Sorcerer', ability: 'Move top Grave card into your Bag (acts as a Page Trap).', acting: 'Trigger a Page Trap; or pull from Grave / use ability + (win trick or end with 2+ Bag).', tag: 'z0q4_bizarro_sorcerer' },
       3: { name: 'Scholar of Yore', ability: 'Historical Projection: Take any 1 Minor Arcana from Grave and gain +2 trick value.', acting: 'Pull from Grave + play/tuck it or win trick.', tag: 'z0q3_scholar_of_yore' },
-      2: { name: 'Miracle Invoker', ability: 'Miracle: Reveal top 5 Deck cards; cast 1 Major Chaos Event among them (rest to Grave).', acting: 'Cast a Chaos Event; or use ability + win trick.', tag: 'z0q2_miracle_invoker' },
+      2: { name: 'Miracle Invoker', ability: 'Miracle: Reveal top 5 Deck cards; cast 1 Major Chaos Event among them (else take 1 card; rest to Grave).', acting: 'Cast a Chaos Event; or use ability + win trick.', tag: 'z0q2_miracle_invoker' },
       1: { name: 'Attendant of Mysteries', ability: 'Grafting: Draw 2; enemy Swords/Wands targeting you become +1 draw instead.', acting: 'Graft an enemy attack; or use ability + win trick.', tag: 'z0q1_attendant_of_mysteries' }
     }
   },
@@ -59,9 +59,9 @@ const PATHWAYS = [
       6: { name: 'Scribe', ability: 'Record: Trigger the top Grave Minor card\'s Suit Action immediately (else draw 1).', acting: 'Resolve 2+ Suit Actions this round.', tag: 'z1q6_scribe' },
       5: { name: 'Traveler', ability: 'Blink: Gain Hand & Bag immunity this round.', acting: 'Use ability + end round with 0 Hand and 0 Bag losses.', tag: 'z1q5_traveler' },
       4: { name: 'Secrets Sorcerer', ability: 'Exile: Permanently shield 1 Bag card from Swords & Chaos.', acting: 'Use ability + end round with 2+ Bag cards & 0 Bag losses.', tag: 'z1q4_secrets_sorcerer' },
-      3: { name: 'Wanderer', ability: 'Swap the center Trump Card with the top Minor Arcana in Grave.', acting: 'Change Trump (or use ability) + play Trump or win trick.', tag: 'z1q3_wanderer' },
+      3: { name: 'Wanderer', ability: 'Swap the center Trump Card with the top Minor Arcana in Grave and draw 1.', acting: 'Change Trump (or use ability) + play Trump or win trick.', tag: 'z1q3_wanderer' },
       2: { name: 'Planeswalker', ability: 'Replicate: Take the highest numbered card (1–10) from Grave into Hand.', acting: 'Pull from Grave & play/tuck it; or use ability + (play/tuck gained card or win trick).', tag: 'z1q2_planeswalker' },
-      1: { name: 'Key of Stars', ability: 'Spatial Lock: Disable all Knights, Queens & 10-overrides this round.', acting: 'Use ability + win trick.', tag: 'z1q1_key_of_stars' }
+      1: { name: 'Key of Stars', ability: 'Spatial Lock: Disable all Knights, Queens & 10-overrides this round and draw 2.', acting: 'Use ability + win trick.', tag: 'z1q1_key_of_stars' }
     }
   },
   {
@@ -69,15 +69,15 @@ const PATHWAYS = [
     playstyle: 'Pulls Major Arcana, casts top-deck scrolls, and pierces face blocks.',
     chaosTag: 'ch_2_high_priestess', chaosTiming: 'Anytime', chaosDesc: 'Peek and reorder the top 3 cards of the Deck.',
     seqs: {
-      9: { name: 'Mystery Pryer', ability: 'Peek top Deck card; optionally swap it with the bottom Grave card.', acting: 'Pull from Grave; or use ability + (draft Trump or win trick).', tag: 'z2q9_mystery_pryer' },
+      9: { name: 'Mystery Pryer', ability: 'Peek top Deck card, optionally swap it with bottom Grave card, and draw 1.', acting: 'Pull from Grave; or use ability + (draft Trump or win trick).', tag: 'z2q9_mystery_pryer' },
       8: { name: 'Melee Scholar', ability: 'Your attacks ignore Knights & Queens this round; +1 trick value (max 9).', acting: 'Land a Bag or Hand hit; or use ability + win trick.', tag: 'z2q8_melee_scholar' },
-      7: { name: 'Warlock', ability: 'Discard 1 Hand card to trigger Pentacle (draw 1) + Sword (hit rival Bag).', acting: 'Resolve 2+ Suit Actions this round.', tag: 'z2q7_warlock' },
+      7: { name: 'Warlock', ability: 'Trigger Pentacle (draw 1) + Sword (hit rival Bag).', acting: 'Resolve 2+ Suit Actions this round.', tag: 'z2q7_warlock' },
       6: { name: 'Scrolls Professor', ability: 'Scroll Cast: Reveal top Deck card and trigger its Suit Action or Chaos Event (goes to Grave).', acting: 'Resolve 2+ Suit Actions, cast a Chaos Event, or use ability + win trick.', tag: 'z2q6_scrolls_professor' },
       5: { name: 'Constellations Master', ability: 'Take the first Major Arcana in top 4 of Deck into Hand (else draw 1).', acting: 'Play a Chaos Event; or use ability + end with 4+ Hand.', tag: 'z2q5_constellations_master' },
       4: { name: 'Mysticologist', ability: 'Fairy Tale: Draw 1; your next Major Arcana skips Grave Recycle (0X).', acting: 'Play a Chaos Event; or use ability + win trick.', tag: 'z2q4_mysticologist' },
-      3: { name: 'Clairvoyant', ability: 'Reveal 1 random card in every opponent\'s Hand and gain +2 trick value.', acting: 'Use ability + win trick.', tag: 'z2q3_clairvoyant' },
+      3: { name: 'Clairvoyant', ability: 'Reveal 1 random card in every opponent\'s Hand, +2 trick value, and draw 1.', acting: 'Use ability + win trick.', tag: 'z2q3_clairvoyant' },
       2: { name: 'Sage', ability: 'Information Flood: Swap 1 of your Hand cards with 1 random card from target\'s Hand.', acting: 'Use ability + play/tuck the gained card or win trick.', tag: 'z2q2_sage' },
-      1: { name: 'Knowledge Emperor', ability: 'Spell Synthesis: Discard 1 Hand card to take any Major Arcana from Grave.', acting: 'Play a Chaos Event; or use ability + win trick.', tag: 'z2q1_knowledge_emperor' }
+      1: { name: 'Knowledge Emperor', ability: 'Spell Synthesis: Take any Major Arcana from Grave into Hand (else draw 2).', acting: 'Play a Chaos Event; or use ability + win trick.', tag: 'z2q1_knowledge_emperor' }
     }
   },
   {
@@ -261,7 +261,7 @@ const PATHWAYS = [
     playstyle: 'Restraint draws, double attacks, random possession, and 5-slot Bags.',
     chaosTag: 'ch_14_temperance', chaosTiming: 'Trick', chaosDesc: 'Cancel Suit Actions this trick and negate the last card\'s 10/Ace effect.',
     seqs: {
-      9: { name: 'Prisoner', ability: 'Restraint: Vow no Sword/Wand attacks this round and draw 2.', acting: 'Use ability + end round with 0 Sword/Wand attacks.', tag: 'z14q9_prisoner' },
+      9: { name: 'Prisoner', ability: 'Restraint: Vow no Sword/Wand attacks this round and draw 1 (2 if ≤3 Hand).', acting: 'Use ability + end round with 0 Sword/Wand attacks.', tag: 'z14q9_prisoner' },
       8: { name: 'Lunatic', ability: 'Frenzy Burst: Your next Sword or Wand this round triggers twice.', acting: 'Resolve a doubled Sword/Wand; or use ability + win trick.', tag: 'z14q8_lunatic' },
       7: { name: 'Werewolf', ability: 'Bloodlust: +2 trick value (+3 if ≤4 Hand, max 9); draw 1 if you win trick.', acting: 'Use ability + win trick.', tag: 'z14q7_werewolf' },
       6: { name: 'Zombie', ability: 'Hardened Skin: Bag immune to Swords valued ≤6 this round and draw 1.', acting: 'Use ability + end round with 0 Bag losses.', tag: 'z14q6_zombie' },
@@ -269,7 +269,7 @@ const PATHWAYS = [
       4: { name: 'Puppet', ability: 'Curse Doll: Destroy 1 Bag card AND force 1 Hand discard from target.', acting: 'Land a Bag or Hand hit + (win trick or end with 3+ Hand).', tag: 'z14q4_puppet' },
       3: { name: 'Disciple of Silence', ability: 'Silence: Lock target\'s Suit Action & Ability this round and draw 1.', acting: 'Use ability + win trick.', tag: 'z14q3_disciple_of_silence' },
       2: { name: 'Ancient Bane', ability: 'Curse of Restraint: Opponents with 5+ Hand discard 1; +2 trick value.', acting: 'Use ability + win trick.', tag: 'z14q2_ancient_bane' },
-      1: { name: 'Abomination', ability: 'Unchained: Draw 1, raise Bag limit to 5, and tuck up to 2 Hand cards into Bag.', acting: 'Use ability + win trick (or end with 3+ Bag cards).', tag: 'z14q1_abomination' }
+      1: { name: 'Abomination', ability: 'Unchained: Raise Bag limit to 5 and tuck up to 2 Hand cards into Bag.', acting: 'Use ability + win trick (or end with 3+ Bag cards).', tag: 'z14q1_abomination' }
     }
   },
   {
