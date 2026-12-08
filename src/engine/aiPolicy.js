@@ -85,12 +85,10 @@ function leaderSeat(state, actorId) {
   return [...opps].sort((a, b) => (a.seq - b.seq) || (b.bag.length - a.bag.length) || (b.hand.length - a.hand.length))[0].id;
 }
 
-// Abilities that remove/swap the caster's own Bag cards — NEVER cast when Bag is already Ascension-ready!
+// Abilities that swap an existing Bag card — risky only if swapping the last Bag card breaks a ready Ascension!
 const BAG_RISKY_ABILITY_TAGS = new Set([
-  'z3q3_unaging',
   'z6q8_swindler',
   'z11q5_dreamwalker',
-  'z14q9_prisoner',
   'z18q9_apothecary',
   'z18q4_shaman_king'
 ]);
@@ -875,12 +873,24 @@ export function chooseNetlistAICommand(state, brainId = 'heuristic_6', nnBank = 
         if (depth === 2) {
           score = !pl.actingDone ? 65 : -30;
         } else if (depth >= 6) {
-          const riskyBag = BAG_RISKY_ABILITY_TAGS.has(tag) && bagAlreadyValid;
+          const exiled = pl.mods?.exiledUids || [];
+          const lastMovableBag = [...pl.bag].reverse().find(c => !exiled.includes(c.uid));
+          const bagSafeWithoutLast = !bagAlreadyValid || (
+            lastMovableBag != null &&
+            findValidAscensionSubset(pl.bag.filter(c => c.uid !== lastMovableBag.uid), pl.seq, pl.mods) !== null
+          );
+          const swapWillMutateBag =
+            (tag === 'z18q9_apothecary' && pl.bag.length > 0 && pl.hand.length > 0) ||
+            (tag === 'z18q4_shaman_king' && lastMovableBag != null && state.grave.length > 0) ||
+            (tag === 'z6q8_swindler' && lastMovableBag != null && state.deck.length > 0) ||
+            (tag === 'z11q5_dreamwalker' && lastMovableBag != null);
+          const riskyBag =
+            (BAG_RISKY_ABILITY_TAGS.has(tag) && swapWillMutateBag && !bagSafeWithoutLast) ||
+            (tag === 'z3q3_unaging' && state.grave.length > 0 && pl.bag.length >= maxP && !bagSafeWithoutLast);
           const badBizarro = tag === 'z0q4_bizarro_sorcerer' && (
-            bagAlreadyValid ||
             pl.bag.length >= maxP ||
             state.grave.length === 0 ||
-            (!isKeyForSeq(state.grave[0], pl.seq, pl.bag, pl.mods) && !(pl.bag.length === 2 && !pl.actingDone))
+            (pl.actingDone && !isKeyForSeq(state.grave[0], pl.seq, pl.bag, pl.mods))
           );
           const lowHandCost = HAND_COST_ABILITY_TAGS.has(tag) && pl.hand.length <= 2;
           if (riskyBag || badBizarro || lowHandCost) {
