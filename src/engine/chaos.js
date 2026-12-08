@@ -68,11 +68,24 @@ export const CHAOS_HANDLERS = {
   },
 
   // 1. The Magician (Anytime): Blindly swap 1 face-down card in your Bag with 1 in an opponent's Bag.
-  ch_1_magician(state, { actor, target, tokens }) {
+  ch_1_magician(state, { actor, target, interactive, tokens }) {
     if (!target || target.mods?.bagImmune || target.mods?.bagConcealed) return;
     const myPool = actor.bag.filter(c => !isCardExiled(actor, c));
     const oppPool = target.bag.filter(c => !isCardExiled(target, c));
     if (myPool.length === 0 || oppPool.length === 0) return;
+    if (interactive && actor.isHuman && myPool.length > 1) {
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'BAG_SWAP_OPP_BAG',
+        seat: actor.id,
+        targetId: target.id,
+        count: 1,
+        zone: 'bag',
+        candidates: myPool.map(cardCode),
+        title: `The Magician Chaos — Choose 1 of Your Bag Cards to Swap with ${target.name}'s Bag`
+      });
+      return;
+    }
     const aCard = myPool[randInt(state, myPool.length)];
     const tCard = oppPool[randInt(state, oppPool.length)];
     removeCardFromZone(actor.bag, aCard.uid);
@@ -120,6 +133,7 @@ export const CHAOS_HANDLERS = {
         revealedPage = true;
         tokens.push(`${pCode(target.id)}: /V(${cardCode(rev)}), -/${cardCode(rev)}`);
       } else {
+        state.revealed[`bag1_${target.id}_for_${actor.id}`] = [cardCode(rev)];
         tokens.push(`${pCode(target.id)}: /V(${cardCode(rev)})`);
       }
     }
@@ -216,8 +230,21 @@ export const CHAOS_HANDLERS = {
   },
 
   // 10. Wheel of Fortune (Anytime): Every player passes 1 card from Hand to the left, then draws 1 card from Deck.
-  ch_10_wheel_of_fortune(state, { tokens }) {
+  ch_10_wheel_of_fortune(state, { interactive, tokens }) {
     const active = state.players.filter(p => !p.skippedThisRound);
+    const humanPlayer = interactive ? active.find(p => p.isHuman && p.hand.length > 1) : null;
+    if (humanPlayer) {
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'WHEEL_PASS',
+        seat: humanPlayer.id,
+        count: 1,
+        zone: 'hand',
+        candidates: humanPlayer.hand.map(cardCode),
+        title: 'Wheel of Fortune Chaos — Choose 1 Hand Card to Pass to the Left (Then Everyone Draws 1)'
+      });
+      return;
+    }
     const passed = active.map(p => {
       if (p.hand.length === 0) return null;
       const idx = pickWorstCardIdx(p.hand, p.seq);
@@ -236,13 +263,26 @@ export const CHAOS_HANDLERS = {
   },
 
   // 11. Justice (Anytime): Player with the most Hand cards gives 1 card to the player with the fewest.
-  ch_11_justice(state, { tokens }) {
+  ch_11_justice(state, { interactive, tokens }) {
     const active = state.players.filter(p => !p.skippedThisRound);
     if (active.length < 2) return;
     const sorted = [...active].sort((a, b) => b.hand.length - a.hand.length);
     const rich = sorted[0];
     const poor = sorted[sorted.length - 1];
     if (rich.id !== poor.id && rich.hand.length > 0) {
+      if (interactive && rich.isHuman && rich.hand.length > 1) {
+        enqueuePending(state, {
+          type: 'CHOOSE_CARD',
+          subtype: 'GIVE_TO_PLAYER',
+          seat: rich.id,
+          recipientId: poor.id,
+          count: 1,
+          zone: 'hand',
+          candidates: rich.hand.map(cardCode),
+          title: `Justice Chaos — Choose 1 Hand Card to Give to ${poor.name}`
+        });
+        return;
+      }
       const idx = pickWorstCardIdx(rich.hand, rich.seq);
       const given = rich.hand.splice(idx, 1)[0];
       poor.hand.push(given);

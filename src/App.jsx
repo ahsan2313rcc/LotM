@@ -43,6 +43,8 @@ import {
   chooseNetlistAICommand,
   runUnifiedSimGame
 } from './engine/index.js';
+import { evaluatePlayerActing, evaluateEndOfRoundActing } from './engine/acting.js';
+import { applyBagAttack as unifiedApplyBagAttack } from './engine/suits.js';
 import { makePolicyNet, isPolicyNet } from './ai/PolicyNet.js';
 import { policyPick } from './ai/ppoBridge.js';
 import { makeBrowserRLNet, isBrowserRLNet } from './ai/browserRL/BrowserRLNet.js';
@@ -759,8 +761,12 @@ export default function App() {
             if (!hc || curP.bag.length >= maxP) break;
             curP.hand = curP.hand.filter(c => c.uid !== hc.uid);
             curP.bag.push(hc);
+            curP.mods.tuckedThisRound = (curP.mods.tuckedThisRound || 0) + 1;
+            const aiTuckToks = [];
+            evaluatePlayerActing(s, curP, 'BAG_TUCK', { card: hc }, aiTuckToks);
             const tuckDesc = s.spectatorMode ? cardShortName(hc) : '1 face-down card';
-            s.logs = addLog(s.logs, `${curP.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(hc)}`);
+            const tuckSuf = aiTuckToks.length > 0 ? ` (${aiTuckToks.join(', ')})` : '';
+            s.logs = addLog(s.logs, `${curP.name} tucked ${tuckDesc} into Bag.`, 'muted', `${pCode(p.id)}: +/${cardCode(hc)}${tuckSuf}`);
           } else if (opt.category === 'bag' && opt.cmd.includes('-/')) {
             const code = opt.meta?.cardCode;
             const bIdx = curP.bag.findIndex(c => cardCode(c) === code);
@@ -897,6 +903,7 @@ export default function App() {
 
   // Dispatch a Netlist Command directly against a live or Lab state (used by UnifiedPendingModal & Lab Console!)
   function dispatchNetlistCommand(state, cmdStr) {
+    const resumeInt = state.pendingInteraction?.resumeInterrupt || null;
     const uState = toUnifiedState(state);
     const res = unifiedEngineStep(uState, cmdStr, { interactive: true, enforceTiming: false });
     if (!res.ok) {
@@ -909,7 +916,31 @@ export default function App() {
     if (next.phase === 'BAG') next.phase = 'BAG_ADD';
     const outCode = res.outNetlist.join(', ');
     next.logs = addLog(next.logs, `NETLIST: ${outCode || cmdStr}`, 'gold', outCode || cmdStr);
-    next.pendingInteraction = next.pending ? { type: 'UNIFIED_PENDING', pending: next.pending } : null;
+    if (next.pending) {
+      next.pendingInteraction = { type: 'UNIFIED_PENDING', pending: next.pending, ...(resumeInt ? { resumeInterrupt: resumeInt } : {}) };
+      return next;
+    }
+    next.pendingInteraction = null;
+    if (resumeInt) {
+      if (resumeInt.source === 'chaos_discard') {
+        const cnt = Math.min(resumeInt.discardCount || 1, next.players[0].hand.length);
+        if (cnt > 0 && !next.players[0].mods.handImmune && !next.roundMods.cancelSuitActions) {
+          next.pendingInteraction = {
+            type: 'CHOOSE_DISCARD',
+            count: cnt,
+            destination: 'grave',
+            selectedUids: [],
+            appendEffect: true,
+            effectPrefix: '#1: ',
+            reason: resumeInt.reason || `Choose ${cnt} card(s) to discard.`
+          };
+        }
+        return next;
+      }
+      if (resumeInt.card && resumeInt.attackerId != null) {
+        return playTrickCard(next, resumeInt.attackerId, resumeInt.card, 0, true);
+      }
+    }
     return next;
   }
 
@@ -939,12 +970,13 @@ export default function App() {
       );
     }
 
+    const hasHuman = s.players.some(p => p.isHuman) && !s.spectatorMode;
     const res = unifiedChaosEvent(s, {
       actorId: playerId,
       majorCard,
       targetId: target ? target.id : null,
       asTrick: !!opts.asTrick,
-      interactive: !!actor.isHuman,
+      interactive: hasHuman,
       enforceTiming: false
     });
 
@@ -1002,12 +1034,13 @@ export default function App() {
       s.logs = addLog(s.logs, abLabel, 'gold', abCode);
     }
 
+    const hasHuman = s.players.some(p => p.isHuman) && !s.spectatorMode;
     const res = unifiedSequenceAbility(s, {
       actorId: playerId,
       targetId: target ? target.id : null,
       overrideTag,
       copyDepth,
-      interactive: !!actor.isHuman,
+      interactive: hasHuman,
       paySanity
     });
 
@@ -1048,6 +1081,15 @@ export default function App() {
     const others = s.players.filter(p => p.id !== playerId && !p.skippedThisRound);
     let target = (targetOppId !== null && s.players[targetOppId] && !s.players[targetOppId].skippedThisRound) ? s.players[targetOppId] : (others[0] || null);
 
+    // Wraith (P14S5) Possession: target must play a random card from Hand!
+    if (actor.mods?.possessedRandomPlay && actor.hand.length > 1) {
+      actor.mods.possessedRandomPlay = false;
+      card = actor.hand[Math.floor(Math.random() * actor.hand.length)];
+    }
+    if (actor.mods?.forcedTrickCardUid) {
+      actor.mods.forcedTrickCardUid = null;
+    }
+
     // Major Arcana played directly into Trick: count as trick play (NOT instant), then resolve Chaos effects onto that play line
     if (card.type === 'major') {
       s.trickPlays.push({
@@ -1069,29 +1111,39 @@ export default function App() {
         const winPlay = evaluateTrickWinner(s.trickPlays, s.trumpCard, s.roundMods);
         s.trickWinnerId = winPlay ? winPlay.playerId : 0;
         const winP = s.players[s.trickWinnerId];
+        if (winP) winP.mods.wonTrick = true;
         s.logs = addLog(s.logs, `TRICK WINNER: ${winP?.name || 'Player'} ${winP?.isHuman ? 'win' : 'wins'} with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold');
+        const twToks = [];
+        for (const pl of s.players) evaluatePlayerActing(s, pl, 'TRICK_WIN', { winnerId: winP?.id, card: winPlay?.card }, twToks);
+        if (twToks.length > 0) s.logs = addLog(s.logs, `ACTING DIGESTED: ${twToks.join(', ')}`, 'emerald', twToks.join(', '));
         s.phase = 'TRICK_REWARD';
       }
       return s;
     }
 
+    // Faceless (P0S6) Disguise & Cognizer (P9S3) Copy Trick Suit
+    const disguiseSuit = actor.mods?.disguiseSuit || null;
+    const copySuit = !disguiseSuit && actor.mods?.copyTrickSuit ? actor.mods.copyTrickSuit : null;
+    const effectiveTrickSuit = disguiseSuit || copySuit || card.suit;
+    const effectiveActionSuit = disguiseSuit || card.suit;
+
     // Interrupt window: human may react with Knight/Queen (only when that face is legal),
     // Paper Figurine (sword + figurine charge), instant Major, or Seq ability
-    const isAttackingHuman = !skipInterruptCheck && target && target.isHuman && !actor.isHuman && !s.roundMods.cancelSuitActions && !s.roundMods.globalImmunity && !actor.mods.unblockable && !s.roundMods.spatialLock && !s.roundMods.apocalypse;
-    if (isAttackingHuman && (card.suit === 'swords' || card.suit === 'wands')) {
-      const canFigurine = card.suit === 'swords' && !!target.mods.clownFigurine && target.bag.length > 0 && target.hand.length > 0;
-      const swordHit = card.suit === 'swords' && target.bag.length > 0 && !target.mods.bagImmune;
-      const wandHit = card.suit === 'wands' && !target.mods.handImmune;
+    const isAttackingHuman = !skipInterruptCheck && target && target.isHuman && !actor.isHuman && !s.roundMods.cancelSuitActions && !s.roundMods.globalImmunity && !actor.mods.unblockable && !actor.mods.meleeIgnoreFace && !s.roundMods.spatialLock && !s.roundMods.apocalypse && !(s.roundMods.paladinLockOwner != null && target.id !== s.roundMods.paladinLockOwner);
+    if (isAttackingHuman && (effectiveActionSuit === 'swords' || effectiveActionSuit === 'wands')) {
+      const canFigurine = effectiveActionSuit === 'swords' && !!target.mods.clownFigurine && target.bag.length > 0 && target.hand.length > 0;
+      const swordHit = effectiveActionSuit === 'swords' && target.bag.length > 0 && !target.mods.bagImmune;
+      const wandHit = effectiveActionSuit === 'wands' && !target.mods.handImmune;
       if (swordHit || wandHit || canFigurine) {
         // Knight only on swords; Queen only on wands — never cross-offer
-        const blockCards = target.hand.filter(c => card.suit === 'swords' ? c.rank === 12 : c.rank === 13);
+        const blockCards = target.hand.filter(c => effectiveActionSuit === 'swords' ? c.rank === 12 : c.rank === 13);
         const instantMajors = target.hand.filter(c => c.type === 'major');
         const canAbility = !target.abilityUsed && target.seq > 0;
         if (blockCards.length > 0 || instantMajors.length > 0 || canAbility || canFigurine) {
           s.pendingInteraction = {
             type: 'INTERRUPT',
             source: 'trick',
-            attackType: card.suit === 'swords' ? 'sword' : 'wand',
+            attackType: effectiveActionSuit === 'swords' ? 'sword' : 'wand',
             attackerId: playerId,
             card,
             blockCards,
@@ -1109,39 +1161,69 @@ export default function App() {
     actor.hand = actor.hand.filter(c => c.uid !== card.uid);
     if (actor.isHuman) sfx.cardPlay();
 
-    // Judge Prohibition check (Swords forbidden)
-    if (s.roundMods.forbidSuit && s.roundMods.forbidOwner !== playerId && card.suit === s.roundMods.forbidSuit) {
+    const playEffects = [];
+    const playDetails = [`${actor.name} played ${cardShortName(card)}`];
+    let playTone = 'normal';
+
+    if (disguiseSuit) {
+      actor.mods.usedDisguiseSuit = true;
+      actor.mods.disguiseSuit = null;
+      playEffects.push(`as ${suitCode(disguiseSuit)}`);
+    } else if (copySuit) {
+      actor.mods.usedCopiedSuit = true;
+      actor.mods.copyTrickSuit = null;
+      playEffects.push(`suit=${suitCode(copySuit)}`);
+    }
+
+    // Judge Prohibition check
+    if (s.roundMods.forbidSuit && s.roundMods.forbidOwner !== playerId && effectiveTrickSuit === s.roundMods.forbidSuit) {
       const judge = s.players[s.roundMods.forbidOwner];
       if (judge && actor.hand.length > 0) {
-        judge.hand.push(actor.hand.pop());
-        s.logs = addLog(s.logs, `PROHIBITION! ${actor.name} played forbidden ${SUIT_META[card.suit].name} and paid 1 card to ${judge.name}!`, 'gold', `${pCode(actor.id)}>${pCode(judge.id)} (-1H)`);
+        const fine = actor.hand.pop();
+        judge.hand.push(fine);
+        judge.mods.prohibitionTaxed = true;
+        s.logs = addLog(s.logs, `PROHIBITION! ${actor.name} played forbidden ${SUIT_META[effectiveTrickSuit].name} and paid ${cardShortName(fine)} to ${judge.name}!`, 'gold', `${pCode(actor.id)}>${pCode(judge.id)}(${cardCode(fine)})`);
+        evaluatePlayerActing(s, judge, 'TRICK_PLAY', {}, playEffects);
       }
     }
 
-    // Calculate effective trick value & suit
+    // Calculate effective trick value & suit (100% parity with src/engine/engine.js)
     const isLeadingPlay = s.trickPlays.length === 0;
     const isLastPlay = s.trickPlays.length === s.trickOrder.length - 1;
-    const isTrumpCardPlay = !!(s.trumpCard && getCardSuit(card) === getCardSuit(s.trumpCard) && !s.roundMods.abolishTrump && !s.roundMods.noTrumpChariot);
+    const isTrumpCardPlay = !!(s.trumpCard && effectiveTrickSuit === getCardSuit(s.trumpCard) && !s.roundMods.abolishTrump && !s.roundMods.noTrumpChariot);
 
     let faceWinValue = 0;
     if (actor.mods.ironBloodedKnight && (card.rank === 12 || card.rank === 14)) faceWinValue = 11;
     else if (actor.mods.knowledgeMoorKing && card.rank === 14) faceWinValue = 10;
 
     let effValue = card.rank <= 10 ? card.rank : (faceWinValue || 0);
+    const rawBase = effValue;
     if (actor.mods.degenerateTen) {
       effValue = 10;
     } else if (card.rank <= 9) {
       if (actor.mods.trickBonus) effValue = Math.min(9, effValue + actor.mods.trickBonus);
-      if (actor.mods.nightOwlLastBonus && isLastPlay) effValue = Math.min(9, effValue + 1);
-      if (actor.mods.wandCupBonus && (card.suit === 'wands' || card.suit === 'cups')) effValue = Math.min(9, effValue + actor.mods.wandCupBonus);
-      if (actor.mods.sunBoost && (card.suit === 'cups' || card.suit === 'pentacles')) effValue = Math.min(9, effValue + actor.mods.sunBoost);
+      if (actor.mods.folkLeadExtra && isLeadingPlay) effValue = Math.min(9, effValue + actor.mods.folkLeadExtra);
+      if (actor.mods.barbarianLowBonus && card.rank <= 6) effValue = Math.min(9, effValue + actor.mods.barbarianLowBonus);
+      if (actor.mods.nightOwlLastBonus && isLastPlay) {
+        const b = typeof actor.mods.nightOwlLastBonus === 'number' ? actor.mods.nightOwlLastBonus : 1;
+        effValue = Math.min(9, effValue + b);
+      }
+      if (actor.mods.wandCupBonus && (effectiveTrickSuit === 'wands' || effectiveTrickSuit === 'cups')) effValue = Math.min(9, effValue + actor.mods.wandCupBonus);
+      if (actor.mods.sunBoost && (effectiveTrickSuit === 'cups' || effectiveTrickSuit === 'pentacles')) effValue = Math.min(9, effValue + actor.mods.sunBoost);
+      if (actor.mods.corpseTopGraveBonus && s.grave[0] && getCardSuit(s.grave[0]) === effectiveTrickSuit) {
+        effValue = Math.min(9, effValue + actor.mods.corpseTopGraveBonus);
+        actor.mods.matchedTopGraveSuit = true;
+      }
+      if (actor.mods.biologistBagBonus && actor.bag.length > 0) {
+        effValue = Math.min(9, effValue + Math.min(4, actor.bag.length));
+      }
     }
     if (actor.mods.worldTrickBonus && card.rank <= 10) {
       effValue = Math.min(10, effValue + actor.mods.worldTrickBonus);
     }
-    if (actor.mods.jackpotBoost && s.trumpCard && (getCardSuit(card) === getCardSuit(s.trumpCard) || (card.rank && card.rank === s.trumpCard.rank))) {
+    if (actor.mods.jackpotBoost && s.trumpCard && (effectiveTrickSuit === getCardSuit(s.trumpCard) || (card.rank && card.rank === s.trumpCard.rank))) {
       effValue = Math.min(10, effValue + 4);
-      s.logs = markActed(actor, s.logs, 'Hit Jackpot match with Trump');
+      actor.mods.hitJackpot = true;
     }
     if (actor.mods.nonTrumpPenalty && !isTrumpCardPlay && effValue > 1) {
       effValue = Math.max(1, effValue - actor.mods.nonTrumpPenalty);
@@ -1149,20 +1231,31 @@ export default function App() {
     if (actor.mods.trickPenalty && effValue > 1) {
       effValue = Math.max(1, effValue - actor.mods.trickPenalty);
     }
+    if (actor.mods.entropyHalve && card.rank <= 10 && effValue > 1) {
+      effValue = Math.max(1, Math.floor(effValue / 2));
+    }
     if (actor.mods.sailorLeadDraw && isLeadingPlay) {
       const r = drawCardsFromDeck(s, 1);
       s.deck = r.deck; s.grave = r.grave;
       actor.hand.push(...r.drawn);
-      s.logs = markActed(actor, s.logs, 'Led the trick with Sea Legs (+1 Draw)');
+      if (r.drawn.length) playEffects.push(`${pCode(actor.id)}: +${cardCode(r.drawn[0])}`);
     }
     if (actor.mods.arbiterTrumpDraw && isTrumpCardPlay) {
       const r = drawCardsFromDeck(s, 1);
       s.deck = r.deck; s.grave = r.grave;
       actor.hand.push(...r.drawn);
-      s.logs = markActed(actor, s.logs, 'Played Trump Suit under Authority (+1 Draw)');
+      if (r.drawn.length) playEffects.push(`${pCode(actor.id)}: +${cardCode(r.drawn[0])}`);
+    }
+    if (actor.mods.concealLastDraw && isLastPlay) {
+      const r = drawCardsFromDeck(s, 1);
+      s.deck = r.deck; s.grave = r.grave;
+      actor.hand.push(...r.drawn);
+      if (r.drawn.length) playEffects.push(`${pCode(actor.id)}: +${cardCode(r.drawn[0])}`);
     }
 
-    const countsAsTrump = !!actor.mods.countsAsTrump || (!!actor.mods.cupsAreTrump && card.suit === 'cups');
+    const countsAsTrump = !!actor.mods.countsAsTrump
+      || (!!actor.mods.cupsAreTrump && effectiveTrickSuit === 'cups')
+      || (!!actor.mods.seafarerLeadTrump && isLeadingPlay);
     const countsAsLead = !!actor.mods.countsAsLead;
     const isTenOverride = card.rank === 10 || !!actor.mods.degenerateTen;
 
@@ -1170,7 +1263,7 @@ export default function App() {
       playerId,
       card,
       effValue,
-      effSuit: card.suit,
+      effSuit: effectiveTrickSuit,
       isTenOverride,
       countsAsTrump,
       countsAsLead,
@@ -1182,11 +1275,8 @@ export default function App() {
     };
     s.trickPlays.push(playEntry);
 
-    const playEffects = [];
-    const playDetails = [`${actor.name} played ${cardShortName(card)}`];
-    let playTone = 'normal';
-
     // Unified King + 4 Suit Action Resolution (single source of truth via src/engine/)
+    const hasHuman = s.players.some(p => p.isHuman) && !s.spectatorMode;
     if (!s.roundMods.cancelSuitActions && !actor.mods.silenced) {
       if (!s.rngState) s.rngState = (Math.floor(Math.random() * 0xffffffff) >>> 0) || 1;
       if (!s.revealed) s.revealed = {};
@@ -1205,13 +1295,14 @@ export default function App() {
         }
       }
 
-      const suitRes = unifiedSuitAction(s, card.suit, {
+      const suitRes = unifiedSuitAction(s, effectiveActionSuit, {
         actor,
         target,
         sourceCard: card,
+        interactive: hasHuman,
         allowInterrupt: false,
         autoResolveInterrupts: !skipInterruptCheck && !(target && target.isHuman),
-        allowHumanChoose: !!(target && target.isHuman),
+        allowHumanChoose: !!(target && target.isHuman && hasHuman),
         tokens: playEffects
       });
       if (suitRes?.absorbedByPaladin) {
@@ -1234,22 +1325,23 @@ export default function App() {
       }
     }
 
+    // Track play flags & run Centralized Acting evaluation (100% parity with src/engine/acting.js!)
+    actor.mods.ledTrick = actor.mods.ledTrick || isLeadingPlay;
+    actor.mods.playedLast = actor.mods.playedLast || isLastPlay;
+    actor.mods.playedSuit = effectiveTrickSuit;
+    actor.mods.playedRank = card.rank || 0;
+    actor.mods.playedFace = actor.mods.playedFace || isFaceCard(card);
+    actor.mods.playedTen = actor.mods.playedTen || (card.rank === 10);
+    actor.mods.playedBoosted = actor.mods.playedBoosted || (effValue > rawBase) || countsAsTrump;
+    actor.mods.playedTrump = actor.mods.playedTrump || isTrumpCardPlay || countsAsTrump;
+    actor.mods.playedLeadSuit = actor.mods.playedLeadSuit || (s.trickPlays[0] && effectiveTrickSuit === s.trickPlays[0].effSuit);
+    evaluatePlayerActing(s, actor, 'TRICK_PLAY', { card }, playEffects);
+
     const baseTrickVal = card.rank <= 10 ? card.rank : 0;
     const tvDelta = (card.type === 'minor' && card.rank <= 10) ? (effValue - baseTrickVal) : 0;
     const tvTag = tvDelta !== 0 ? `(${tvDelta > 0 ? '+' : ''}${tvDelta}=${effValue})` : '';
     const unifiedCode = `${pCode(playerId)}: ${cardCode(card)}${tvTag}${playEffects.length > 0 ? ` (${playEffects.join(', ')})` : ''}`;
     s.logs = addLog(s.logs, playDetails.join(' — ') + '.', playTone, unifiedCode);
-
-    // Play-based Acting checks
-    if (actor.pathwayId === 4 && actor.seq === 9 && card.rank <= 6) s.logs = markActed(actor, s.logs, 'Played a card ≤ 6');
-    if (actor.pathwayId === 8 && actor.seq === 9 && (card.suit === 'swords' || card.rank === 12)) s.logs = markActed(actor, s.logs, 'Played Sword/Knight');
-    if (actor.pathwayId === 8 && actor.seq === 8 && card.rank <= 10 && card.rank >= 5) s.logs = markActed(actor, s.logs, 'Played a card ≥ 5');
-    if (actor.pathwayId === 8 && actor.seq === 3 && isFaceCard(card)) s.logs = markActed(actor, s.logs, 'Played a Face Card');
-    if (actor.pathwayId === 16 && actor.seq === 5 && (card.rank === 1 || card.rank === 10)) s.logs = markActed(actor, s.logs, 'Played a 10 or Ace');
-    if (actor.pathwayId === 17 && actor.seq === 9 && isLastPlay) s.logs = markActed(actor, s.logs, 'Played last in the trick');
-    if (actor.pathwayId === 20 && actor.seq === 9 && (isTrumpCardPlay || (s.trickPlays[0] && card.suit === s.trickPlays[0].effSuit))) {
-      s.logs = markActed(actor, s.logs, 'Played Leading or Trump Suit');
-    }
 
     // Advance trick turn
     s.trickTurnIdx++;
@@ -1258,29 +1350,44 @@ export default function App() {
     }
 
     if (s.trickTurnIdx >= s.trickOrder.length) {
+      const winTokens = [];
+      // Frenzied Mage (P4S3) Distort Values: swap numeric trick value between actor and target!
+      for (const pl of s.players) {
+        if (pl.mods?.distortSwapTargetId != null) {
+          const myPlay = s.trickPlays.find(tp => tp.playerId === pl.id);
+          const tgtPlay = s.trickPlays.find(tp => tp.playerId === pl.mods.distortSwapTargetId);
+          if (myPlay && tgtPlay) {
+            const tmp = myPlay.effValue;
+            myPlay.effValue = tgtPlay.effValue;
+            tgtPlay.effValue = tmp;
+            winTokens.push(`${pCode(pl.id)}↔${pCode(tgtPlay.playerId)}(val:${myPlay.effValue}↔${tgtPlay.effValue})`);
+          }
+        }
+      }
+      // Wisdom Angel (P9S2) Omniscient Insight: predicted opponent suit wins trick!
+      for (const pl of s.players) {
+        if (pl.mods?.wisdomPredictSuit && pl.mods?.wisdomTargetId != null) {
+          const tgtPlay = s.trickPlays.find(tp => tp.playerId === pl.mods.wisdomTargetId);
+          if (tgtPlay && (tgtPlay.effSuit === pl.mods.wisdomPredictSuit || getCardSuit(tgtPlay.card) === pl.mods.wisdomPredictSuit)) {
+            s.roundMods.wisdomWinnerId = pl.id;
+            winTokens.push(`${pCode(pl.id)}: wisdomWin(${pl.mods.wisdomPredictSuit})`);
+          }
+        }
+      }
+
       // Evaluate Trick Winner!
       const winPlay = evaluateTrickWinner(s.trickPlays, s.trumpCard, s.roundMods);
       s.trickWinnerId = winPlay ? winPlay.playerId : 0;
       const winner = s.players[s.trickWinnerId];
-      s.logs = addLog(s.logs, `TRICK WINNER: ${winner.name} ${winner.isHuman ? 'win' : 'wins'} with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold');
-
-      // Parasite (P6S4): draw 1 extra card when trick resolves!
-      for (const pl of s.players) {
-        if (pl.mods.parasiteTrickDraw) {
-          pl.mods.parasiteTrickDraw = false;
-          const r = drawCardsFromDeck(s, 1);
-          s.deck = r.deck; s.grave = r.grave;
-          pl.hand.push(...r.drawn);
-          if (r.drawn.length > 0) s.logs = addLog(s.logs, `PARASITE! ${pl.name} drew ${r.drawn.map(cardShortName).join(', ')} at trick end.`, 'emerald', `${pCode(pl.id)}: +${cardCode(r.drawn[0])}`);
-        }
-      }
+      if (winner) winner.mods.wonTrick = true;
+      s.logs = addLog(s.logs, `TRICK WINNER: ${winner.name} ${winner.isHuman ? 'win' : 'wins'} with ${winPlay ? cardShortName(winPlay.card) : 'the trick'}!`, 'gold', winTokens.length ? winTokens.join(', ') : null);
 
       // War Bishop War penalty on trick losers
       if (s.roundMods.warDeclared) {
         const warDropped = [];
         for (const p of s.players) {
           if (p.id !== winner.id && p.hand.length > 0 && !p.mods.handImmune) {
-            if (p.isHuman) {
+            if (p.isHuman && hasHuman) {
               s.pendingInteraction = { type: 'CHOOSE_DISCARD', count: 1, destination: 'grave', selectedUids: [], appendEffect: true, effectPrefix: '#1: ', reason: 'War Penalty: You lost the trick — choose 1 Hand card to discard.' };
               p.lostCardThisRound = true;
             } else {
@@ -1295,18 +1402,64 @@ export default function App() {
         s.logs = addLog(s.logs, `WAR PENALTY: Trick losers discard 1 card!`, 'danger', warDropped.length > 0 ? `WAR(${warDropped.join(', ')})` : null);
       }
 
-      // Eternal Night & Folk of Rage rewards
-      if (winner.mods.eternalNight) {
-        const r = drawCardsFromDeck(s, 2);
+      // Unified Trick-Win Ability Payoffs (Eternal Night, Folk, Parasite, Entropy, Warrior, Werewolf, Sea King)
+      const drawBonus = (pl, n, label) => {
+        const r = drawCardsFromDeck(s, n);
         s.deck = r.deck; s.grave = r.grave;
-        winner.hand.push(...r.drawn);
+        pl.hand.push(...r.drawn);
+        if (r.drawn.length > 0) {
+          s.logs = addLog(s.logs, `${label}! ${pl.name} drew ${r.drawn.map(cardShortName).join(', ')}.`, 'emerald', `${pCode(pl.id)}: ${r.drawn.map(c => '+' + cardCode(c)).join(',')}`);
+        }
+      };
+      if (winner?.mods?.eternalNight) drawBonus(winner, 2, 'ETERNAL NIGHT');
+      if (winner?.mods?.folkWinDraw) drawBonus(winner, 1, 'FOLK OF RAGE');
+      if (winner?.mods?.parasiteWinDraw) drawBonus(winner, 1, 'PARASITE');
+      if (winner?.mods?.entropyWinDraw) drawBonus(winner, 1, 'DUKE OF ENTROPY');
+      if (winner?.mods?.warriorWinDraw) drawBonus(winner, 1, 'WARRIOR');
+      if (winner?.mods?.werewolfWinDraw) drawBonus(winner, 1, 'WEREWOLF');
+
+      if (winner?.mods?.seaKingWinDestroyBag) {
+        const opp = s.players.filter(o => o.id !== winner.id && !o.skippedThisRound).find(o => o.bag.length > 0)
+          || s.players.find(o => o.id !== winner.id && !o.skippedThisRound);
+        if (opp) {
+          const skToks = [];
+          unifiedApplyBagAttack(s, { actor: winner, target: opp, count: 1, autoResolveInterrupts: true, tokens: skToks });
+          if (skToks.length) s.logs = addLog(s.logs, `SEA KING! Destroyed rival Bag card: ${skToks.join(', ')}`, 'gold', skToks.join(', '));
+        }
       }
-      if (winner.mods.folkWinDraw) {
-        const r = drawCardsFromDeck(s, 1);
-        s.deck = r.deck; s.grave = r.grave;
-        winner.hand.push(...r.drawn);
-        s.logs = addLog(s.logs, `FOLK OF RAGE! ${winner.name} won the trick and drew 1 card!`, 'emerald', `${pCode(winner.id)}: (${r.drawn.map(c => '+' + cardCode(c)).join(',')})`);
+
+      // Dream Weaver (P11S3) & Wraith (P14S5) loser triggers
+      for (const pl of s.players) {
+        if (pl.mods?.dreamWeaverTargetId != null && winner && pl.mods.dreamWeaverTargetId !== winner.id) {
+          pl.mods.dreamWeaverLostTarget = true;
+        }
+        if (pl.mods?.wraithTargetId != null && winner && pl.mods.wraithTargetId !== winner.id) {
+          pl.mods.wraithTargetLost = true;
+          drawBonus(pl, 1, 'WRAITH');
+        }
       }
+
+      // Author (P11S1) Reasonable Development: predicted winner tucks Trump Card into Bag!
+      for (const pl of s.players) {
+        if (pl.mods?.authorPredictedWinnerId != null && winner && pl.mods.authorPredictedWinnerId === winner.id) {
+          pl.mods.authorScriptTrue = true;
+          if (s.trumpCard) {
+            const tc = s.trumpCard;
+            const maxP = pl.mods?.maxBag || 3;
+            if (pl.bag.length < maxP) {
+              pl.bag.push(tc);
+              s.logs = addLog(s.logs, `AUTHOR! Script came true — ${pl.name} tucked ${cardShortName(tc)} into Bag!`, 'gold', `${pCode(pl.id)}: authorTuck(+/${cardCode(tc)})`);
+            } else {
+              pl.hand.push(tc);
+              s.logs = addLog(s.logs, `AUTHOR! Script came true — ${pl.name} claimed ${cardShortName(tc)}!`, 'gold', `${pCode(pl.id)}: authorTake(+${cardCode(tc)})`);
+            }
+            const r = drawCardsFromDeck(s, 1);
+            s.deck = r.deck; s.grave = r.grave;
+            s.trumpCard = r.drawn[0] || null;
+          }
+        }
+      }
+
       // Strength S9 Warrior: if you lose a trick, take the winning card into Hand!
       let winTaken = false;
       for (const pl of s.players) {
@@ -1330,31 +1483,14 @@ export default function App() {
         }
       }
 
-      // Win-based Acting checks
-      if (winner.pathwayId === 0 && (winner.seq === 7 || winner.seq === 3 || winner.seq === 2 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won the trick');
-      if (winner.pathwayId === 1 && (winner.seq === 4 || winner.seq === 3 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won the trick');
-      if (winner.pathwayId === 2 && winner.seq === 8 && (winPlay.card.suit === 'wands' || winPlay.card.suit === 'cups')) s.logs = markActed(winner, s.logs, 'Won trick with Wand/Cup');
-      if (winner.pathwayId === 2 && winner.seq === 3) s.logs = markActed(winner, s.logs, 'Won trick after Clairvoyance');
-      if (winner.pathwayId === 3 && (winner.seq === 9 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won the trick');
-      if (winner.pathwayId === 6 && winner.seq === 3) s.logs = markActed(winner, s.logs, 'Won trick after Swap Fate');
-      if (winner.pathwayId === 9 && (winner.seq === 4 || (winner.seq === 1 && winner.mods.addedDeckToBag))) s.logs = markActed(winner, s.logs, 'Won trick with Hermit foresight');
-      if (winner.pathwayId === 11 && winner.seq === 3) s.logs = markActed(winner, s.logs, 'Won trick after False Lead');
-      if (winner.pathwayId === 12 && winner.seq === 2 && winner.mods.degenerateTen) s.logs = markActed(winner, s.logs, 'Won trick after Degenerate sacrifice');
-      if (winner.pathwayId === 13 && winner.seq === 2) s.logs = markActed(winner, s.logs, 'Won trick with Pale Decree');
-      if (winner.pathwayId === 17 && winner.seq === 6) s.logs = markActed(winner, s.logs, 'Won trick with Soul Assurer');
-      if (winner.pathwayId === 4 && winner.seq === 6 && winPlay.card.rank <= 4) s.logs = markActed(winner, s.logs, 'Won trick with card ≤ 4');
-      if (winner.pathwayId === 4 && (winner.seq === 3 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won distorted trick');
-      if (winner.pathwayId === 5 && (winner.seq === 9 || winner.seq === 8 || winner.seq === 6 || winner.seq === 2 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Dominated the trick');
-      if (winner.pathwayId === 7 && (winner.seq === 5 || winner.seq === 4 || winner.seq === 3 || winner.seq === 2)) s.logs = markActed(winner, s.logs, 'Won trick in Warfare');
-      if (winner.pathwayId === 8 && (winner.seq === 2 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won trick with Twilight dominance');
-      if (winner.pathwayId === 10 && (winner.seq === 7 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won the trick');
-      if (winner.pathwayId === 14 && (winner.seq === 7 || winner.seq === 3 || winner.seq === 2)) s.logs = markActed(winner, s.logs, 'Won trick under Chained power');
-      if (winner.pathwayId === 16 && (winner.seq === 4 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won trick with Alchemy');
-      if (winner.pathwayId === 17 && (winner.seq === 4 || winner.seq === 2 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won concealed trick');
-      if (winner.pathwayId === 18 && winner.seq === 5 && winPlay.card.suit === 'cups') s.logs = markActed(winner, s.logs, 'Won trick with a Cup');
-      if (winner.pathwayId === 19 && (winner.seq === 2 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won trick with Solar power');
-      if (winner.pathwayId === 20 && (winner.seq === 4 || winner.seq === 3 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won trick under Order');
-      if (winner.pathwayId === 21 && (winner.seq === 6 || winner.seq === 1)) s.logs = markActed(winner, s.logs, 'Won trick with Mother power');
+      // Centralized Trick-Win Acting Evaluation (all 198 sequences via src/engine/acting.js!)
+      const twDigToks = [];
+      for (const pl of s.players) {
+        evaluatePlayerActing(s, pl, 'TRICK_WIN', { winnerId: winner?.id, card: winPlay?.card }, twDigToks);
+      }
+      if (twDigToks.length > 0) {
+        s.logs = addLog(s.logs, `DIGESTED: ${twDigToks.join(', ')}`, 'emerald', twDigToks.join(', '));
+      }
 
       s.phase = 'TRICK_REWARD';
     }
@@ -1366,7 +1502,7 @@ export default function App() {
   function resolveTrickReward(state, choice, guessedSuits = []) {
     let s = {
       ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag] })),
+      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...(p.mods || {}) } })),
       deck: [...state.deck],
       grave: [...state.grave]
     };
@@ -1394,14 +1530,16 @@ export default function App() {
         if (claimedTrump) winner.hand.push(claimedTrump);
         s.trumpCard = null;
         const wonCodes = [...revealed, ...(claimedTrump ? [claimedTrump] : [])].map(c => '+' + cardCode(c)).join(',');
+        winner.mods.wonGamble = true;
+        const gToks = [];
+        evaluatePlayerActing(s, winner, 'GAMBLE', {}, gToks);
+        const digSuffix = gToks.length > 0 ? `, ${gToks.join(', ')}` : '';
         s.logs = addLog(
           s.logs,
-          `SEER GAMBLE WON! ${winner.name} guessed ${guessedSuits.map(x => SUIT_META[x].name).join('/')} and scooped ${revealed.length} revealed card(s) + Trump!`,
+          `SEER GAMBLE WON! ${winner.name} guessed ${guessedSuits.map(x => SUIT_META[x].name).join('/')} and scooped ${revealed.length} revealed card(s) + Trump!${gToks.length > 0 ? ' DIGESTED ✓!' : ''}`,
           'emerald',
-          `T${s.round}& ${pCode(winner.id)}: ?${guessedSuits.map(suitCode).join('/')} (${wonCodes})`
+          `T${s.round}& ${pCode(winner.id)}: ?${guessedSuits.map(suitCode).join('/')} (${wonCodes})${digSuffix}`
         );
-        if (winner.pathwayId === 0 && winner.seq === 9) s.logs = markActed(winner, s.logs, 'Won the Suit-Guess Gamble');
-        if (winner.pathwayId === 9 && (winner.seq === 9 || winner.seq === 2)) s.logs = markActed(winner, s.logs, 'Won the Suit-Guess Gamble');
       } else {
         sfx.error();
         s.grave.unshift(...revealed);
@@ -1422,30 +1560,12 @@ export default function App() {
     }
     s.trickPlays = [];
 
-    // End-of-round Acting checks
-    const maxHandLive = Math.max(...s.players.map(pl => pl.hand.length));
-    for (const p of s.players) {
-      if (!p.bagLostThisRound && !p.lostCardThisRound) p.safeRoundsCount = (p.safeRoundsCount || 0) + 1;
-      if (p.pathwayId === 0 && p.seq === 8 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Survived round losing 0 Bag cards');
-      if (p.pathwayId === 3 && p.seq === 4 && p.bag.length >= 2) s.logs = markActed(p, s.logs, 'Held 2+ Mirror Traps in Bag');
-      if (p.pathwayId === 8 && p.seq === 5 && p.safeRoundsCount >= 2) s.logs = markActed(p, s.logs, 'Ended 2 rounds without Hand/Bag losses');
-      if (p.pathwayId === 10 && (p.seq === 9 || p.seq === 8)) {
-        const cnts = {};
-        for (const c of p.hand) if (c.rank) cnts[c.rank] = (cnts[c.rank] || 0) + 1;
-        if (Object.values(cnts).some(v => v >= 2)) s.logs = markActed(p, s.logs, 'Held a matching Number Pair');
-      }
-      if (p.pathwayId === 20 && p.seq === 2 && p.hand.length >= maxHandLive) s.logs = markActed(p, s.logs, 'Ended round with most Hand cards');
-      if (p.pathwayId === 1 && p.seq === 5 && !p.bagLostThisRound && !p.lostCardThisRound) s.logs = markActed(p, s.logs, 'Took 0 Hand/Bag losses');
-      if (p.pathwayId === 11 && p.seq === 9 && !p.targetedThisRound) s.logs = markActed(p, s.logs, 'Completed round untargeted');
-      if (p.pathwayId === 12 && p.seq === 7 && !p.bagLostThisRound && !p.lostCardThisRound) s.logs = markActed(p, s.logs, 'Ended round without Hand/Bag losses');
-      if (p.pathwayId === 11 && p.seq === 1 && (p.hand.length >= 5 || p.bag.length >= 3)) s.logs = markActed(p, s.logs, 'Author Coincidence (5+ Hand or 3 Bag)');
-      if (p.pathwayId === 8 && p.seq === 6 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Lost 0 Bag cards');
-      if (p.pathwayId === 14 && p.seq === 9 && p.bag.length <= 1) s.logs = markActed(p, s.logs, 'Ended round with ≤1 Bag card');
-      if (p.pathwayId === 14 && p.seq === 6 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Survived round losing 0 Bag cards');
-      if (p.pathwayId === 17 && p.seq === 5 && !p.bagLostThisRound) s.logs = markActed(p, s.logs, 'Kept Bag untouched');
-      if (p.pathwayId === 18 && p.seq === 2 && p.hand.length >= 6) s.logs = markActed(p, s.logs, 'Ended round with 6+ Hand cards');
-      if (p.pathwayId === 19 && p.seq === 5 && p.hand.length >= 4) s.logs = markActed(p, s.logs, 'Ended round with 4+ Hand cards');
-      if (p.pathwayId === 21 && p.seq === 9 && !p.bagLostThisRound && p.bag.length > 0) s.logs = markActed(p, s.logs, 'Cultivated Bag untouched');
+    // Canonical End-of-Round Acting Evaluation (all 198 sequences via src/engine/acting.js!)
+    const eorToks = [];
+    evaluateEndOfRoundActing(s, eorToks);
+    if (eorToks.length > 0) {
+      if (s.players[0]?.actingDone) sfx.digest();
+      s.logs = addLog(s.logs, `END-OF-ROUND DIGESTED: ${eorToks.join(', ')}`, 'emerald', `E${s.round}: ${eorToks.join(', ')}`);
     }
 
     s.phase = 'ASCEND';
@@ -1494,7 +1614,7 @@ export default function App() {
   function performAscension(state, playerId, cardUids) {
     let s = {
       ...state,
-      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods } })),
+      players: state.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...p.mods }, exiledBagUids: [...(p.exiledBagUids || [])], pageTrapUids: [...(p.pageTrapUids || [])] })),
       deck: [...state.deck],
       grave: [...state.grave]
     };
@@ -1510,14 +1630,21 @@ export default function App() {
     const check = checkAscensionMath(chosen, p.seq, p.mods);
     if (!check.valid) return s;
 
-    // Emperor S9 Lawyer: if ascending using ±1 leeway, keep 1 used ingredient card in Bag!
-    const exactCheck = checkAscensionMath(chosen, p.seq, { ...p.mods, mathLeeway: 0 });
+    // Emperor S9 Lawyer keep-1 loophole & Shepherd S5 ascendedLeeway acting check (exact parity with engine.js!)
+    const exactCheck = checkAscensionMath(chosen, p.seq, { ...p.mods, mathLeeway: 0, planterPerCardLeeway: 0 });
     const usedLeeway = !exactCheck.valid && !!p.mods.lawyerKeepOne;
+    if (!exactCheck.valid && ((p.mods.mathLeeway || 0) > 0 || (p.mods.planterPerCardLeeway || 0) > 0)) {
+      p.mods.ascendedLeeway = true;
+      evaluatePlayerActing(s, p, 'ASCEND', {}, []);
+    }
     const keepCard = usedLeeway && chosen.length > 0 ? chosen[0] : null;
     const spentCards = keepCard ? chosen.filter(c => c.uid !== keepCard.uid) : chosen;
     const spentSet = new Set(spentCards.map(c => c.uid));
+    const spentCodes = new Set(spentCards.map(cardCode));
     p.bag = p.bag.filter(c => !spentSet.has(c.uid));
     p.hand = p.hand.filter(c => !spentSet.has(c.uid));
+    p.exiledBagUids = (p.exiledBagUids || []).filter(u => !spentSet.has(u) && !spentCodes.has(u));
+    p.pageTrapUids = (p.pageTrapUids || []).filter(u => !spentSet.has(u) && !spentCodes.has(u));
     s.grave.unshift(...spentCards);
     if (keepCard) s.logs = addLog(s.logs, `LAWYER LOOPHOLE! ${p.name} kept ${cardShortName(keepCard)} in their Bag!`, 'gold');
 
@@ -1598,6 +1725,7 @@ export default function App() {
         }
       };
     }
+    let deck = [...state.deck];
     let grave = [...state.grave];
     let logs = [...state.logs];
     const nextPlayers = state.players.map(p => {
@@ -1610,6 +1738,19 @@ export default function App() {
       }
       if (trimmed > 0) {
         logs = addLog(logs, `HAND LIMIT (${cap}): ${p.name} discarded ${trimmed} excess card(s) to Grave.`, 'muted', `${pCode(p.id)}: (-${trimmed}H cap)`);
+      }
+      // End-of-round deferred draws (Shadow Ascetic P12S7, Guardian P8S5, Dawn Paladin P8S6)
+      const deferredDraws =
+        (p.mods?.shadowAsceticEndDraw ? 1 : 0) +
+        (p.mods?.guardianEndDraw && !p.bagLostThisRound && !p.lostCardThisRound ? 1 : 0) +
+        (p.mods?.paladinEndDraw && !p.bagLostThisRound ? 1 : 0);
+      if (deferredDraws > 0) {
+        const r = drawCardsFromDeck({ deck, grave }, deferredDraws);
+        deck = r.deck; grave = r.grave;
+        hand.push(...r.drawn);
+        if (r.drawn.length > 0) {
+          logs = addLog(logs, `END-OF-ROUND DRAW: ${p.name} drew ${r.drawn.length} card(s)!`, 'emerald', `${pCode(p.id)}: (${r.drawn.map(c => '+' + cardCode(c)).join(',')})`);
+        }
       }
       const mentalBreak = !p.skippedThisRound && hand.length === 0;
       if (mentalBreak) {
@@ -1628,7 +1769,9 @@ export default function App() {
       round: state.round + 1,
       dealerIdx: (state.dealerIdx + 1) % state.players.length,
       players: nextPlayers,
+      deck,
       grave,
+      revealed: {},
       logs: addLog(logs, `--- Round ${state.round + 1} Begins ---`, 'info', `A${state.round}&`)
     };
     return beginRoundDraw(s);
@@ -1656,7 +1799,7 @@ export default function App() {
             if (!p || p.isHuman) return prev;
             let s = {
               ...prev,
-              players: prev.players.map(x => ({ ...x, hand: [...x.hand] })),
+              players: prev.players.map(x => ({ ...x, hand: [...x.hand], mods: { ...(x.mods || {}) } })),
               centerDraft: [...prev.centerDraft]
             };
             // Draft via Unified Netlist AI (NN Small/Medium/Large & Heuristic D1-D6)
@@ -1665,7 +1808,12 @@ export default function App() {
             const pick = (pickCode && s.centerDraft.find(c => cardCode(c) === pickCode)) || s.centerDraft[0];
             s.centerDraft = s.centerDraft.filter(c => c.uid !== pick.uid);
             s.players[dId].hand.push(pick);
-            s.logs = addLog(s.logs, `${p.name} drafted ${cardShortName(pick)}.`, 'muted', `${pCode(dId)}: D+${cardCode(pick)}`);
+            const pendingTrump = s.centerDraft[s.centerDraft.length - 1];
+            if (pendingTrump && getCardSuit(pick) === getCardSuit(pendingTrump)) s.players[dId].mods.draftedTrump = true;
+            const dToks = [];
+            evaluatePlayerActing(s, s.players[dId], 'DRAFT', { card: pick }, dToks);
+            const dSuf = dToks.length > 0 ? ` (${dToks.join(', ')})` : '';
+            s.logs = addLog(s.logs, `${p.name} drafted ${cardShortName(pick)}.`, 'muted', `${pCode(dId)}: D+${cardCode(pick)}${dSuf}`);
             s.draftTurnIdx++;
             if (s.draftTurnIdx >= s.draftOrder.length) {
               return startTrickPhase(s);
@@ -1869,13 +2017,18 @@ export default function App() {
     setGame(prev => {
       let s = {
         ...prev,
-        players: prev.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag] }))
+        players: prev.players.map(p => ({ ...p, hand: [...p.hand], bag: [...p.bag], mods: { ...(p.mods || {}) } }))
       };
       const h = s.players[0];
       if (h.bag.length >= (h.mods.maxBag || 3)) return prev;
       h.hand = h.hand.filter(c => c.uid !== card.uid);
       h.bag.push(card);
-      s.logs = addLog(s.logs, `You tucked ${cardShortName(card)} into your Bag (${h.bag.length}/${h.mods.maxBag || 3}).`, 'info', `#1: +/${cardCode(card)}`);
+      h.mods.tuckedThisRound = (h.mods.tuckedThisRound || 0) + 1;
+      const tuckToks = [];
+      evaluatePlayerActing(s, h, 'BAG_TUCK', { card }, tuckToks);
+      if (tuckToks.length > 0) sfx.digest();
+      const tSuf = tuckToks.length > 0 ? ` (${tuckToks.join(', ')})` : '';
+      s.logs = addLog(s.logs, `You tucked ${cardShortName(card)} into your Bag (${h.bag.length}/${h.mods.maxBag || 3}).${tuckToks.length > 0 ? ' DIGESTED ✓!' : ''}`, tuckToks.length > 0 ? 'emerald' : 'info', `#1: +/${cardCode(card)}${tSuf}`);
       return s;
     });
   };
@@ -1901,11 +2054,18 @@ export default function App() {
     setGame(prev => {
       let s = {
         ...prev,
-        players: prev.players.map(p => ({ ...p, hand: [...p.hand] })),
+        players: prev.players.map(p => ({ ...p, hand: [...p.hand], mods: { ...(p.mods || {}) } })),
         centerDraft: prev.centerDraft.filter(c => c.uid !== card.uid)
       };
-      s.players[0].hand.push(card);
-      s.logs = addLog(s.logs, `You drafted ${cardShortName(card)}.`, 'emerald', `#1: D+${cardCode(card)}`);
+      const h = s.players[0];
+      h.hand.push(card);
+      const pendingTrump = s.centerDraft[s.centerDraft.length - 1];
+      if (pendingTrump && getCardSuit(card) === getCardSuit(pendingTrump)) h.mods.draftedTrump = true;
+      const draftToks = [];
+      evaluatePlayerActing(s, h, 'DRAFT', { card }, draftToks);
+      if (draftToks.length > 0) sfx.digest();
+      const dSuf = draftToks.length > 0 ? ` (${draftToks.join(', ')})` : '';
+      s.logs = addLog(s.logs, `You drafted ${cardShortName(card)}.${draftToks.length > 0 ? ' DIGESTED ✓!' : ''}`, 'emerald', `#1: D+${cardCode(card)}${dSuf}`);
       s.draftTurnIdx++;
       if (s.draftTurnIdx >= s.draftOrder.length) {
         return startTrickPhase(s);
@@ -1949,7 +2109,7 @@ export default function App() {
       return;
     }
     if (actionType === 'instant_chaos' && card.type === 'major') {
-      const needsTgt = [1, 3, 6, 17].includes(card.majorId);
+      const needsTgt = TARGETED_CHAOS_TAGS.has(PATHWAYS[card.majorId]?.chaosTag);
       if (needsTgt && activeOpps.length >= 1) {
         setGame(prev => ({ ...prev, pendingInteraction: { type: 'TARGET_CHAOS', card } }));
       } else {
@@ -1974,8 +2134,19 @@ export default function App() {
       return;
     }
     if (actionType === 'trick' && isHumanTrickTurn) {
+      // Ocean Songster (P5S5): enforce forced trick card if present in Hand!
+      const forcedUid = human?.mods?.forcedTrickCardUid;
+      const forcedCard = forcedUid ? human.hand.find(c => c.uid === forcedUid || cardCode(c) === forcedUid) : null;
+      if (forcedCard && card.uid !== forcedCard.uid) {
+        sfx.error();
+        setGame(prev => ({
+          ...prev,
+          logs: addLog(prev.logs, `OCEAN SONGSTER COMPULSION! You must play ${cardShortName(forcedCard)} into this trick!`, 'danger')
+        }));
+        return;
+      }
       const needsTgt = card.type === 'major'
-        ? [1, 3, 6, 17].includes(card.majorId)
+        ? TARGETED_CHAOS_TAGS.has(PATHWAYS[card.majorId]?.chaosTag)
         : (card.suit === 'swords' || card.suit === 'wands' || card.rank === 14);
       if (needsTgt && activeOpps.length >= 1) {
         setGame(prev => ({ ...prev, pendingInteraction: { type: 'TARGET_CARD', card } }));
@@ -2076,11 +2247,15 @@ export default function App() {
         s.players[0].hand = s.players[0].hand.filter(c => c.uid !== blockCard.uid);
         if (attackType === 'sword') s.players[0].mods.bagImmune = true;
         if (attackType === 'wand') s.players[0].mods.handImmune = true;
+        s.players[0].mods.blockedAttack = true;
         s.logs = addLog(s.logs, `INTERRUPT! You played ${cardShortName(blockCard)} to cancel ${s.players[attackerId]?.name}'s ${attackType}!`, 'emerald', instantCastCode(s.players[0], cardCode(blockCard), `block ${pCode(attackerId)}`));
         applyInstantFaceSuitAction(s, s.players[0], s.players[attackerId], blockCard);
         s.grave.unshift(blockCard);
-        if (s.players[0].pathwayId === 8 && (s.players[0].seq === 8 || s.players[0].seq === 7)) {
-          s.logs = markActed(s.players[0], s.logs, 'Blocked an attack with Knight/Queen');
+        const blkToks = [];
+        evaluatePlayerActing(s, s.players[0], 'INTERRUPT', { card: blockCard }, blkToks);
+        if (blkToks.length > 0) {
+          sfx.digest();
+          s.logs = addLog(s.logs, `DIGESTED: ${blkToks.join(', ')}`, 'emerald', blkToks.join(', '), { appendEffect: true });
         }
         return resumeAttack(s);
       }
@@ -2088,7 +2263,10 @@ export default function App() {
       if (resolvedMode === 'major' && majorCard) {
         const tgt = s.players.find(o => o.id !== 0 && !o.skippedThisRound);
         s = resolveChaosEvent(s, 0, majorCard, tgt ? tgt.id : null);
-        if (s.pendingInteraction) return s;
+        if (s.pendingInteraction) {
+          s.pendingInteraction = { ...s.pendingInteraction, resumeInterrupt: { attackerId, card, source, discardCount, reason } };
+          return s;
+        }
         return resumeAttack(s);
       }
 
@@ -2096,7 +2274,7 @@ export default function App() {
         const tgt = s.players.find(o => o.id !== 0 && !o.skippedThisRound);
         s = executeSequenceAbility(s, 0, tgt ? tgt.id : null, null, 0, { asInstant: true });
         if (s.pendingInteraction) {
-          // Stash resume so ability targeting can continue the attack afterward
+          // Stash resume so ability modal can continue the attack afterward
           s.pendingInteraction = { ...s.pendingInteraction, resumeInterrupt: { attackerId, card, source, discardCount, reason } };
           return s;
         }

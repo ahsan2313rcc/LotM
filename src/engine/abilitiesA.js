@@ -36,6 +36,59 @@ function applyTrickPenaltyNow(state, target, amount, nonTrumpOnly = false) {
   }
 }
 
+function abilityBagAttack(state, { actor, target, count = 1, ignoreTraps = false, drawOnHit = false, interactive = false, tokens }) {
+  const res = applyBagAttack(state, {
+    actor,
+    target,
+    count,
+    ignoreTraps,
+    allowInterrupt: !!(interactive && target?.isHuman),
+    autoResolveInterrupts: !interactive || !target?.isHuman,
+    tokens
+  });
+  if (res.needsInterrupt) {
+    enqueuePending(state, {
+      type: 'INTERRUPT',
+      source: 'ability_bag',
+      seat: target.id,
+      attackerId: actor.id,
+      attackType: 'sword',
+      hitCount: count,
+      ignoreTraps: !!ignoreTraps,
+      drawOnHit: !!drawOnHit,
+      ...res.interruptInfo
+    });
+  } else if (drawOnHit && res.hits > 0) {
+    drawForPlayer(state, actor, 1, tokens);
+  }
+  return res;
+}
+
+function abilityRandomDiscard(state, { actor, target, count = 1, interactive = false, tokens }) {
+  const res = applyHandDiscard(state, {
+    actor,
+    target,
+    count,
+    isRandom: true,
+    allowInterrupt: !!(interactive && target?.isHuman),
+    autoResolveInterrupts: !interactive || !target?.isHuman,
+    tokens
+  });
+  if (res.needsInterrupt) {
+    enqueuePending(state, {
+      type: 'INTERRUPT',
+      source: 'ability_discard',
+      seat: target.id,
+      attackerId: actor.id,
+      attackType: 'wand',
+      discardCount: count,
+      isRandom: true,
+      ...res.interruptInfo
+    });
+  }
+  return res;
+}
+
 function selfDiscardHelper(state, actor, count, interactive, tokens, reason, afterEffect = null) {
   if (actor.hand.length === 0) return false;
   const actual = Math.min(count, actor.hand.length);
@@ -508,8 +561,21 @@ export const ABILITIES_A = {
     tokens.push('+2');
   },
 
-  z2q2_sage(state, { actor, target, tokens }) {
+  z2q2_sage(state, { actor, target, interactive, tokens }) {
     if (!target || actor.hand.length === 0 || target.hand.length === 0) return;
+    if (interactive && actor.isHuman && actor.hand.length > 1) {
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'SAGE_SWAP',
+        seat: actor.id,
+        targetId: target.id,
+        count: 1,
+        zone: 'hand',
+        candidates: actor.hand.map(cardCode),
+        title: `Sage (Information Flood) — Choose 1 Hand Card to Swap with a Random Card from ${target.name}`
+      });
+      return;
+    }
     const aIdx = randInt(state, actor.hand.length);
     const tIdx = randInt(state, target.hand.length);
     const aC = actor.hand[aIdx];
@@ -690,7 +756,7 @@ export const ABILITIES_A = {
     const others = getActiveOpponents(state, actor.id);
     for (const o of others) {
       if (o.bag.length > 0) {
-        applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens });
+        abilityBagAttack(state, { actor, target: o, count: 1, interactive, tokens });
       } else {
         const res = applyHandDiscard(state, { actor, target: o, count: 2, allowHumanChoose: interactive && o.isHuman, autoResolveInterrupts: true, tokens });
         if (res.needsChoice) enqueuePending(state, res.needsChoice);
@@ -702,7 +768,7 @@ export const ABILITIES_A = {
   z3q1_apocalypse(state, { actor, interactive, tokens }) {
     const others = getActiveOpponents(state, actor.id);
     for (const o of others) {
-      applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens });
+      abilityBagAttack(state, { actor, target: o, count: 1, interactive, tokens });
       const res = applyHandDiscard(state, { actor, target: o, count: 1, allowHumanChoose: interactive && o.isHuman, autoResolveInterrupts: true, tokens });
       if (res.needsChoice) enqueuePending(state, res.needsChoice);
       applyTrickPenaltyNow(state, o, 1);
@@ -904,11 +970,10 @@ export const ABILITIES_A = {
     tokens.push(`${pCode(target.id)}: force(${cardCode(forced)}), -${cardCode(discarded)}`);
   },
 
-  z5q4_cataclysmic_interrer(state, { actor, tokens }) {
+  z5q4_cataclysmic_interrer(state, { actor, interactive, tokens }) {
     const others = getActiveOpponents(state, actor.id);
     for (const o of others) {
-      const res = applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens });
-      if (res.hits > 0) drawForPlayer(state, actor, 1, tokens);
+      abilityBagAttack(state, { actor, target: o, count: 1, drawOnHit: true, interactive, tokens });
     }
   },
 
@@ -999,7 +1064,7 @@ export const ABILITIES_A = {
   },
 
   // P6S7 Cryptologist: Peek & swap 1 Hand card for 1 stolen rival Bag card (fairer 1-for-1 than raw +2 swing)
-  z6q7_cryptologist(state, { actor, target, tokens }) {
+  z6q7_cryptologist(state, { actor, target, interactive, tokens }) {
     if (!target || target.mods?.bagImmune) return;
     const pool = target.bag.filter(c => !isCardExiled(target, c));
     if (pool.length === 0) return;
@@ -1010,8 +1075,22 @@ export const ABILITIES_A = {
     target.bagLostThisRound = true;
     actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
     if (actor.hand.length > 1) {
-      const gIdx = pickWorstCardIdx(actor.hand.filter(c => c.uid !== stolen.uid), actor.seq);
       const poolH = actor.hand.filter(c => c.uid !== stolen.uid);
+      if (interactive && actor.isHuman && poolH.length > 1) {
+        tokens.push(`${pCode(target.id)}: -/${cardCode(stolen)}s>${pCode(actor.id)}`);
+        enqueuePending(state, {
+          type: 'CHOOSE_CARD',
+          subtype: 'GIVE_TO_PLAYER',
+          seat: actor.id,
+          recipientId: target.id,
+          count: 1,
+          zone: 'hand',
+          candidates: poolH.map(cardCode),
+          title: `Cryptologist — Stole ${cardCode(stolen)}! Choose 1 Hand Card to Give ${target.name}`
+        });
+        return;
+      }
+      const gIdx = pickWorstCardIdx(poolH, actor.seq);
       const given = poolH[gIdx] || poolH[0];
       if (given) {
         removeCardFromZone(actor.hand, given.uid);
@@ -1127,7 +1206,8 @@ export const ABILITIES_A = {
       actor.mods.forcedSkip = true;
       tokens.push(`${pCode(target.id)}x`);
     } else {
-      applyHandDiscard(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
+      const res = applyHandDiscard(state, { actor, target, count: 1, allowHumanChoose: interactive && target.isHuman, autoResolveInterrupts: true, tokens });
+      if (res.needsChoice) enqueuePending(state, res.needsChoice);
     }
   },
 
@@ -1168,16 +1248,15 @@ export const ABILITIES_A = {
     const others = getActiveOpponents(state, actor.id);
     const oppA = target || others[0] || null;
     const oppB = others.find(o => o.id !== oppA?.id) || oppA;
-    if (oppA) applyBagAttack(state, { actor, target: oppA, count: 1, autoResolveInterrupts: true, tokens });
+    if (oppA) abilityBagAttack(state, { actor, target: oppA, count: 1, interactive, tokens });
     if (oppB) {
       const res = applyHandDiscard(state, { actor, target: oppB, count: 1, allowHumanChoose: interactive && oppB.isHuman, autoResolveInterrupts: true, tokens });
       if (res.needsChoice) enqueuePending(state, res.needsChoice);
     }
   },
 
-  z7q5_reaper(state, { actor, target, tokens }) {
+  z7q5_reaper(state, { actor, target, interactive, tokens }) {
     if (!target) return;
-    applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
     if (target.hand.length > 0 && !target.mods?.handImmune && !state.roundMods.globalImmunity) {
       const idx = randInt(state, target.hand.length);
       const stolen = target.hand.splice(idx, 1)[0];
@@ -1187,6 +1266,7 @@ export const ABILITIES_A = {
       actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
       tokens.push(`${pCode(target.id)}: -${cardCode(stolen)}s>${pCode(actor.id)}`);
     }
+    abilityBagAttack(state, { actor, target, count: 1, interactive, tokens });
   },
 
   z7q4_iron_blooded_knight(state, { actor, tokens }) {
@@ -1315,8 +1395,8 @@ export const ABILITIES_A = {
     }
   },
 
-  z8q1_hand_of_god(state, { actor, target, tokens }) {
-    if (target) applyBagAttack(state, { actor, target, count: 1, ignoreTraps: true, autoResolveInterrupts: true, tokens });
+  z8q1_hand_of_god(state, { actor, target, interactive, tokens }) {
+    if (target) abilityBagAttack(state, { actor, target, count: 1, ignoreTraps: true, interactive, tokens });
     delete state.roundMods.forbidSuit;
     delete state.roundMods.forbidOwner;
     delete state.roundMods.spatialLock;
@@ -1477,6 +1557,7 @@ export const ABILITIES_A = {
         type: 'CHOOSE_SUIT',
         subtype: 'COGNIZER_SUIT',
         seat: actor.id,
+        targetId: target.id,
         allowedSuits: suits,
         title: 'Cognizer — Choose a Revealed Suit to Copy for This Round\'s Trick Play'
       });
@@ -1567,9 +1648,25 @@ export const ABILITIES_A = {
 
   // ======================= PATHWAY 10: WHEEL OF FORTUNE (MONSTER) =======================
   // P10S9 Monster: Peek top 2 of Deck, choose 1 to replace Trump Card (other stays on top)
-  z10q9_monster(state, { actor, tokens }) {
+  z10q9_monster(state, { actor, interactive, tokens }) {
     const peek = drawFromDeck(state, 2);
     if (peek.length === 0) return;
+    if (interactive && actor.isHuman && peek.length >= 2) {
+      const codes = peek.map(cardCode);
+      state.revealed[`deck_top_for_${actor.id}`] = codes;
+      tokens.push(`k^2: V(${codes.join(',')})`);
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'MONSTER_TRUMP_PICK',
+        seat: actor.id,
+        count: 1,
+        zone: 'temp',
+        cards: codes,
+        candidates: codes,
+        title: 'Monster (Sixth Sense) — Pick 1 of the Top 2 Deck Cards to Become the New Trump Card'
+      });
+      return;
+    }
     const handSuits = new Set(actor.hand.map(getCardSuit));
     const matchIdx = peek.findIndex(c => handSuits.has(getCardSuit(c)));
     const newT = matchIdx !== -1 ? peek.splice(matchIdx, 1)[0] : peek.shift();
@@ -1675,4 +1772,4 @@ export const ABILITIES_A = {
   }
 };
 
-export { applyTrickPenaltyNow, selfDiscardHelper };
+export { applyTrickPenaltyNow, selfDiscardHelper, abilityBagAttack, abilityRandomDiscard };

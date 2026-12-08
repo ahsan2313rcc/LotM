@@ -13,6 +13,8 @@ import { getLegalCommands } from '../engine/protocol.js';
 import { SuitIcon } from './SuitIcon.jsx';
 import { TarotCard } from './TarotCard.jsx';
 import { UnifiedPendingModal } from './UnifiedPendingModal.jsx';
+import { RevealedIntelBanner } from './RevealedIntelBanner.jsx';
+import { OpponentCardsStrip } from './OpponentCardsStrip.jsx';
 
 export function LabScreen({
   labState,
@@ -54,6 +56,7 @@ export function LabScreen({
     const [netlistCopied, setNetlistCopied] = useState(false);
     const [logViewMode, setLogViewMode] = useState('both');
     const [labActingResult, setLabActingResult] = useState(null);
+    const [labRevealAll, setLabRevealAll] = useState(false);
     const lp = PATHWAYS[labPathwayId];
     const lSeq = lp.seqs[labSeq];
     const labHuman = labState.players[0];
@@ -504,6 +507,20 @@ export function LabScreen({
         <main className="flex-1 max-w-7xl w-full mx-auto p-3 md:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3">
           <div className="lg:col-span-9 flex flex-col gap-3">
             {/* OPPONENTS ROW */}
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>Opponents (Face-down unless revealed by an ability/chaos)</span>
+              <button
+                type="button"
+                onClick={() => setLabRevealAll(v => !v)}
+                className={`px-2 py-0.5 rounded border text-[10px] font-bold flex items-center gap-1 transition ${
+                  labRevealAll
+                    ? 'bg-sky-600/30 border-sky-400/60 text-sky-200'
+                    : 'bg-slate-900 border-white/15 text-slate-300 hover:border-sky-400/50'
+                }`}
+              >
+                <Eye className="w-3 h-3" /> {labRevealAll ? 'Debug: All Cards Visible' : 'Fog of War (Click to Peek All)'}
+              </button>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {labOpps.map(opp => {
                 const op = PATHWAYS[opp.pathwayId];
@@ -518,14 +535,28 @@ export function LabScreen({
                         Seq {opp.seq}
                       </span>
                     </div>
-                    <div className="mt-2 flex items-center justify-between text-xs text-slate-300 bg-slate-950/60 rounded-lg px-2.5 py-1.5">
-                      <span>Hand: <strong>{opp.hand.length}</strong> ({opp.hand.slice(0, 3).map(c => c.label).join(', ')}{opp.hand.length > 3 ? '…' : ''})</span>
-                      <span>Bag: <strong>{opp.bag.length}/3</strong></span>
-                    </div>
+                    <OpponentCardsStrip
+                      state={labState}
+                      opp={opp}
+                      viewerSeat={0}
+                      forceRevealAll={labRevealAll}
+                    />
                   </div>
                 );
               })}
             </div>
+
+            {/* DIVINED DECK TOP BANNER */}
+            <RevealedIntelBanner
+              state={labState}
+              viewerSeat={0}
+              deckOnly
+              onDismiss={() => setLabState(prev => {
+                const nextRev = { ...(prev.revealed || {}) };
+                delete nextRev.deck_top_for_0;
+                return { ...prev, revealed: nextRev };
+              })}
+            />
 
             {/* CENTER ARENA (DECK + TRUMP + PLAYED TRICK CARDS + GRAVE) */}
             <div className="rounded-2xl border border-amber-500/25 bg-gradient-to-b from-[#161324] to-[#0f0d1a] p-4 shadow-xl space-y-3">

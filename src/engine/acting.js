@@ -108,7 +108,7 @@ export function evaluatePlayerActing(state, p, event, ctx = {}, tokens = []) {
   }
   // ================= P4: THE EMPEROR (BLACK EMPEROR) =================
   else if (pid === 4) {
-    if (q === 9 && m.playedRank > 0 && m.playedRank <= 6 && ((m.tuckedThisRound || 0) >= 1 || wonTrick || usedAbil)) reason = 'Lawyer exploited low-card loophole';
+    if (q === 9 && ((m.playedRank > 0 && m.playedRank <= 6 && ((m.tuckedThisRound || 0) >= 1 || wonTrick || usedAbil)) || m.ascendedLeeway)) reason = 'Lawyer exploited low-card loophole';
     else if (q === 8 && usedAbil && m.playedRank > 0 && m.playedRank <= 6 && (wonTrick || (m.suitActions || 0) >= 1)) reason = 'Barbarian crushed with low card';
     else if (q === 7 && isEnd && usedAbil && !p.bagLostThisRound && !p.lostCardThisRound) reason = 'Briber escaped unscathed';
     else if (q === 6 && usedAbil && wonTrick) reason = 'Baron of Corruption distorted the trick';
@@ -156,7 +156,7 @@ export function evaluatePlayerActing(state, p, event, ctx = {}, tokens = []) {
   }
   // ================= P8: STRENGTH (TWILIGHT GIANT) =================
   else if (pid === 8) {
-    if (q === 9 && (wonTrick || (usedAbil && (m.playedSuit === 'swords' || m.playedRank === 12)))) reason = 'Warrior proved Combat Mastery';
+    if (q === 9 && (wonTrick || (usedAbil && (m.playedSuit === 'swords' || m.playedRank === 12 || m.blockedAttack)))) reason = 'Warrior proved Combat Mastery';
     else if (q === 8 && (m.blockedAttack || (usedAbil && m.playedRank >= 5 && m.playedRank <= 10 && wonTrick))) reason = 'Pugilist stood ground & struck';
     else if (q === 7 && (m.landedBagHit > 0 || (isEnd && usedAbil && !p.bagLostThisRound))) reason = 'Weapon Master fortified Bag';
     else if (q === 6 && (m.absorbedSword || (isEnd && usedAbil && !p.bagLostThisRound))) reason = 'Dawn Paladin held Armor of Light';
@@ -219,7 +219,7 @@ export function evaluatePlayerActing(state, p, event, ctx = {}, tokens = []) {
     if (q === 9 && usedAbil && (m.matchedTopGraveSuit || wonTrick)) reason = 'Corpse Collector harvested Grave suit';
     else if (q === 8 && usedAbil && (m.usedGainedCard || wonTrick)) reason = 'Gravedigger deployed exhumed card';
     else if (q === 7 && usedAbil && (m.playedFace || m.usedGainedCard || wonTrick)) reason = 'Spirit Medium channeled Grave spirit';
-    else if (q === 6 && usedAbil && ((state.grave.length >= 4 && m.pulledFromGrave && (m.usedGainedCard || wonTrick)) || wonTrick)) reason = 'Spirit Guide reaped Soul Harvest';
+    else if (q === 6 && usedAbil && (((m.spiritGuideDeepGrave || state.grave.length >= 4) && m.pulledFromGrave && (m.usedGainedCard || wonTrick)) || wonTrick)) reason = 'Spirit Guide reaped Soul Harvest';
     else if (q === 5 && usedAbil && (m.playedTrump || m.usedGainedCard || wonTrick)) reason = 'Gatekeeper opened Underworld Gate';
     else if (q === 4 && usedAbil && (wonTrick || (isEnd && p.hand.length >= 4))) reason = 'Undying rose with Grave reserves';
     else if (q === 3 && usedAbil && (wonTrick || (isEnd && p.bag.length >= 2))) reason = 'Ferryman crossed River of Darkness';
@@ -244,7 +244,7 @@ export function evaluatePlayerActing(state, p, event, ctx = {}, tokens = []) {
     else if (q === 8 && (m.blockedAttack || (isEnd && usedAbil && !p.bagLostThisRound && !p.lostCardThisRound))) reason = 'Unwinged Angel sensed danger';
     else if (q === 7 && usedAbil && m.landedBagHit > 0 && (wonTrick || (isEnd && opps.some(o => o.hand.length <= 4)))) reason = 'Serial Killer hunted weakened prey';
     else if (q === 6 && usedAbil && (m.usedGainedCard || m.landedBagHit > 0 || wonTrick)) reason = 'Devil fulfilled Desire';
-    else if (q === 5 && usedAbil && (m.landedHandHit > 0 || (isEnd && p.hand.length >= 4)) && (wonTrick || (isEnd && p.hand.length >= 3))) reason = 'Desire Apostle profited from Temptation';
+    else if (q === 5 && usedAbil && (wonTrick || (isEnd && p.hand.length >= 3))) reason = 'Desire Apostle profited from Temptation';
     else if (q === 4 && usedAbil && (m.landedHandHit > 0 || wonTrick)) reason = 'Demon spread Abyssal Filth';
     else if (q === 3 && usedAbil && m.landedHandHit > 0 && (wonTrick || (isEnd && opps.some(o => o.hand.length <= 3)))) reason = 'Blatherer broke rival sanity';
     else if (q === 2 && usedAbil && m.landedBagHit > 0 && (wonTrick || (isEnd && p.hand.length >= 3))) reason = 'Bloody Archduke completed Massacre';

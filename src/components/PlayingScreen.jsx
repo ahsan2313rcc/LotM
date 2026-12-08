@@ -11,6 +11,8 @@ import { sfx } from '../audio/sfx.js';
 import { SuitIcon } from './SuitIcon.jsx';
 import { TarotCard } from './TarotCard.jsx';
 import { UnifiedPendingModal } from './UnifiedPendingModal.jsx';
+import { RevealedIntelBanner } from './RevealedIntelBanner.jsx';
+import { OpponentCardsStrip, OpponentCardsInspector } from './OpponentCardsStrip.jsx';
 
 export function PlayingScreen({
   game,
@@ -233,20 +235,19 @@ export function PlayingScreen({
                     </div>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between text-xs text-slate-300 bg-slate-950/60 rounded-lg px-2.5 py-1.5">
-                    <span className={`flex items-center gap-1 font-medium ${opp.hand.length <= 1 ? 'text-rose-400 font-bold' : ''}`}>
-                      <Layers className="w-3.5 h-3.5 text-violet-400" /> Hand: {opp.hand.length}
-                    </span>
-                    <span className="flex items-center gap-1 font-medium">
-                      <Lock className="w-3.5 h-3.5 text-amber-400" /> Bag: {opp.bag.length}/3
-                    </span>
-                  </div>
+                  <OpponentCardsStrip
+                    state={game}
+                    opp={opp}
+                    viewerSeat={0}
+                    forceRevealAll={!!game.spectatorMode}
+                    onInspectCard={(card, label) => setBoardInspect({ type: 'card', card, label })}
+                  />
                 </div>
               );
             })}
           </div>
 
-          {/* LIVE BOARD INSPECTOR (Selected Opponent Ability/Acting OR Board Card Description) */}
+          {/* LIVE BOARD INSPECTOR (Selected Opponent Ability/Acting + Expanded Hand/Bag Cards OR Board Card Description) */}
           {boardInspect && (
             <div className="rounded-xl border border-sky-400/50 bg-[#121626] px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs shadow-lg">
               {boardInspect.type === 'opp' && (() => {
@@ -255,7 +256,7 @@ export function PlayingScreen({
                 const oSeq = op && o.seq > 0 ? op.seqs[o.seq] : null;
                 if (!o || !op) return null;
                 return (
-                  <div className="space-y-1">
+                  <div className="flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-sky-200">{o.name} — {ROMAN[op.id]}. {op.arcana} (Seq {o.seq}: {oSeq?.name || 'God'})</span>
                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${o.actingDone ? 'bg-emerald-900/70 text-emerald-300' : 'bg-slate-800 text-slate-300'}`}>
@@ -268,6 +269,13 @@ export function PlayingScreen({
                         <div className="text-slate-300"><strong className="text-emerald-300">Acting Condition:</strong> {oSeq.acting}</div>
                       </>
                     )}
+                    <OpponentCardsInspector
+                      state={game}
+                      opp={o}
+                      viewerSeat={0}
+                      forceRevealAll={!!game.spectatorMode}
+                      onInspectCard={(card, label) => setBoardInspect({ type: 'card', card, label })}
+                    />
                   </div>
                 );
               })()}
@@ -280,6 +288,18 @@ export function PlayingScreen({
               <button onClick={() => setBoardInspect(null)} className="text-slate-400 hover:text-white shrink-0"><X className="w-4 h-4" /></button>
             </div>
           )}
+
+          {/* DIVINED DECK TOP BANNER (Prophet, Monster, High Summoner, etc. — opponent Hand/Bag reveals display live on each opponent panel above!) */}
+          <RevealedIntelBanner
+            state={game}
+            viewerSeat={0}
+            deckOnly
+            onDismiss={() => setGame(prev => {
+              const nextRev = { ...(prev.revealed || {}) };
+              delete nextRev.deck_top_for_0;
+              return { ...prev, revealed: nextRev };
+            })}
+          />
 
           {/* CENTER TABLE ARENA */}
           <div className="rounded-2xl border border-amber-500/25 bg-gradient-to-b from-[#161324] to-[#0f0d1a] p-4 shadow-xl space-y-3">
@@ -588,6 +608,9 @@ export function PlayingScreen({
                 {!game.spectatorMode && (() => {
                   const selCard = human.hand.find(c => c.uid === selectedHandUid);
                   if (!selCard) return null;
+                  const forcedUid = human.mods?.forcedTrickCardUid;
+                  const forcedCard = forcedUid ? human.hand.find(c => c.uid === forcedUid || cardCode(c) === forcedUid) : null;
+                  const isForcedBlocked = !!(isHumanTrickTurn && forcedCard && selCard.uid !== forcedCard.uid);
                   const canBag = game.phase === 'BAG_ADD' && selCard.type === 'minor' && human.bag.length < (human.mods.maxBag || 3);
                   const canTrick = isHumanTrickTurn;
                   const canInstantChaos = selCard.type === 'major';
@@ -596,6 +619,11 @@ export function PlayingScreen({
                       <div className="flex-1 min-w-[200px]">
                         <div className="text-xs font-bold text-amber-200">{cardShortName(selCard)}</div>
                         <div className="text-[11px] text-slate-300 leading-snug">{getCardDescription(selCard)}</div>
+                        {isForcedBlocked && (
+                          <div className="text-[11px] text-rose-300 font-bold mt-0.5">
+                            Ocean Songster Compulsion: You must play {cardShortName(forcedCard)} into this trick!
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {canBag && (
@@ -604,8 +632,12 @@ export function PlayingScreen({
                           </button>
                         )}
                         {canTrick && (
-                          <button onClick={() => executeHumanCardAction(selCard, 'trick')} className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold">
-                            Play into Trick
+                          <button
+                            disabled={isForcedBlocked}
+                            onClick={() => executeHumanCardAction(selCard, 'trick')}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 text-[11px] font-extrabold"
+                          >
+                            {isForcedBlocked ? 'Locked (Forced Card)' : 'Play into Trick'}
                           </button>
                         )}
                         {canInstantChaos && (
@@ -624,6 +656,8 @@ export function PlayingScreen({
                 <div className="flex flex-wrap gap-2">
                   {human.hand.map(card => {
                     const isSel = !game.spectatorMode && selectedHandUid === card.uid;
+                    const forcedUid = human.mods?.forcedTrickCardUid;
+                    const isForcedCard = !!(forcedUid && (card.uid === forcedUid || cardCode(card) === forcedUid));
                     return (
                       <div key={card.uid} title={getCardDescription(card)} className="flex flex-col items-center gap-1">
                         <TarotCard
@@ -631,7 +665,8 @@ export function PlayingScreen({
                           small
                           selected={isSel}
                           disabled={!!game.spectatorMode}
-                          highlight={!game.spectatorMode && (isSel || isHumanTrickTurn || game.phase === 'BAG_ADD' || card.type === 'major')}
+                          badge={isForcedCard ? 'FORCED' : null}
+                          highlight={!game.spectatorMode && (isSel || isForcedCard || isHumanTrickTurn || game.phase === 'BAG_ADD' || card.type === 'major')}
                           onClick={game.spectatorMode ? undefined : () => handleHumanCardClick(card)}
                         />
                         {!game.spectatorMode && (
@@ -639,10 +674,10 @@ export function PlayingScreen({
                             type="button"
                             onClick={() => handleHumanCardClick(card)}
                             className={`px-2 py-0.5 rounded text-[10px] font-bold transition ${
-                              isSel ? 'bg-amber-500 text-slate-950' : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
+                              isSel ? 'bg-amber-500 text-slate-950' : isForcedCard ? 'bg-rose-600 text-white' : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
                             }`}
                           >
-                            {isSel ? 'Selected' : 'Select'}
+                            {isSel ? 'Selected' : isForcedCard ? 'Forced!' : 'Select'}
                           </button>
                         )}
                       </div>
@@ -1385,10 +1420,11 @@ export function PlayingScreen({
                 setGame(prev => {
                   const chosenSet = new Set(pi.selectedUids || []);
                   const discarded = prev.players[0].hand.filter(c => chosenSet.has(c.uid));
+                  const isSelfCost = pi.afterAction === 'TARGET_ABILITY' || pi.afterAction === 'CAST_ABILITY' || pi.afterAction === 'NEXT_ROUND';
                   let s = {
                     ...prev,
                     pendingInteraction: null,
-                    players: prev.players.map((p, idx) => idx === 0 ? { ...p, hand: p.hand.filter(c => !chosenSet.has(c.uid)), lostCardThisRound: true } : { ...p }),
+                    players: prev.players.map((p, idx) => idx === 0 ? { ...p, hand: p.hand.filter(c => !chosenSet.has(c.uid)), lostCardThisRound: isSelfCost ? p.lostCardThisRound : true } : { ...p }),
                     grave: [...discarded, ...prev.grave],
                     logs: addLog(
                       prev.logs,
@@ -1501,16 +1537,20 @@ export function PlayingScreen({
             </div>
 
             <div className="flex flex-wrap gap-2 justify-center py-2">
-              {ascendPool.map(card => (
-                <TarotCard
-                  key={card.uid}
-                  card={card}
-                  small
-                  selected={ascendSelectedUids.includes(card.uid)}
-                  disabled={!isNumberCard(card)}
-                  onClick={() => toggleAscendCard(card.uid)}
-                />
-              ))}
+              {ascendPool.map(card => {
+                const canUseFace = !!(human.mods?.alchemistFaceWild && card.type === 'minor' && card.rank >= 11 && card.rank <= 14);
+                return (
+                  <TarotCard
+                    key={card.uid}
+                    card={card}
+                    small
+                    selected={ascendSelectedUids.includes(card.uid)}
+                    disabled={!isNumberCard(card) && !canUseFace}
+                    badge={canUseFace ? 'WILD' : null}
+                    onClick={() => toggleAscendCard(card.uid)}
+                  />
+                );
+              })}
             </div>
 
             <div className="flex items-center justify-between bg-slate-950/70 rounded-xl px-3.5 py-2.5 border border-white/10 text-xs">

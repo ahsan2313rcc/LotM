@@ -243,7 +243,8 @@ export function getLegalCommands(state) {
     const sc = pCode(seat);
 
     if (pi.type === 'INTERRUPT') {
-      const faceCodes = pi.attackType === 'sword' ? (pi.knights || []) : (pi.queens || []);
+      const handSet = new Set((pl?.hand || []).map(cardCode));
+      const faceCodes = (pi.attackType === 'sword' ? (pi.knights || []) : (pi.queens || [])).filter(fc => handSet.has(fc));
       for (const fc of faceCodes) {
         commands.push({ cmd: `![${sc}: ${fc}]`, label: `Block with ${fc}`, category: 'interrupt', meta: { cardCode: fc } });
       }

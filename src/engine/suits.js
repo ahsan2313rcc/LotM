@@ -246,6 +246,23 @@ export function applyHandDiscard(state, {
     };
   }
 
+  if (allowHumanChoose && target.isHuman && queens.length > 0 && !target.mods?.handImmune) {
+    return {
+      dropped: 0,
+      needsChoice: {
+        type: 'INTERRUPT',
+        source: 'ability_discard',
+        seat: target.id,
+        attackerId: actor?.id ?? null,
+        attackType: 'wand',
+        discardCount: count,
+        isRandom: !!isRandom,
+        queens: queens.map(cardCode)
+      },
+      droppedCards: []
+    };
+  }
+
   if (autoResolveInterrupts && queens.length > 0 && !target.mods?.handImmune) {
     face_queen(state, { defender: target, attacker: actor, queenCard: queens[0], tokens, resolveSuit: resolveSuitAction });
     target.mods.blockedAttack = true;
@@ -279,6 +296,7 @@ export function applyHandDiscard(state, {
       needsChoice: {
         type: 'CHOOSE_DISCARD',
         seat: target.id,
+        attackerId: actor?.id ?? null,
         count: actualCount,
         reason: `${actor ? actor.name + ' forces you' : 'You must'} to discard ${actualCount} card(s).`
       },
@@ -474,7 +492,7 @@ export function resolveSuitAction(state, suit, opts = {}) {
       target: actor,
       count: 1,
       isRandom: false,
-      allowHumanChoose: !!opts.allowHumanChoose,
+      allowHumanChoose: !!(actor.isHuman && (opts.interactive || opts.allowHumanChoose)),
       tokens
     });
     evaluatePlayerActing(state, actor, 'SUIT_ACTION', {}, tokens);

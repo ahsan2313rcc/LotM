@@ -17,7 +17,7 @@ import {
 } from './state.js';
 import { applyBagAttack, applyHandDiscard } from './suits.js';
 import { enqueuePending } from './chaos.js';
-import { applyTrickPenaltyNow, selfDiscardHelper } from './abilitiesA.js';
+import { applyTrickPenaltyNow, selfDiscardHelper, abilityBagAttack, abilityRandomDiscard } from './abilitiesA.js';
 
 function pickBestTuckCard(player) {
   let bestIdx = -1;
@@ -90,11 +90,24 @@ export const ABILITIES_B = {
     }
   },
 
-  z11q5_dreamwalker(state, { actor, target, tokens }) {
+  z11q5_dreamwalker(state, { actor, target, interactive, tokens }) {
     if (!target || target.mods?.bagImmune || target.mods?.bagConcealed) return;
     const myPool = actor.bag.filter(c => !isCardExiled(actor, c));
     const oppPool = target.bag.filter(c => !isCardExiled(target, c));
     if (myPool.length === 0 || oppPool.length === 0) return;
+    if (interactive && actor.isHuman && myPool.length > 1) {
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'BAG_SWAP_OPP_BAG',
+        seat: actor.id,
+        targetId: target.id,
+        count: 1,
+        zone: 'bag',
+        candidates: myPool.map(cardCode),
+        title: `Dreamwalker (Dream Swap) — Choose 1 of Your Bag Cards to Swap with ${target.name}'s Bag`
+      });
+      return;
+    }
     const aC = myPool[randInt(state, myPool.length)];
     const tC = oppPool[randInt(state, oppPool.length)];
     removeCardFromZone(actor.bag, aC.uid);
@@ -128,7 +141,7 @@ export const ABILITIES_B = {
   },
 
   // P11S2 Discerner: Reveal opponent's Hand & SWAP 1 of your Hand cards with their Trump-suited card (or random)
-  z11q2_discerner(state, { actor, target, tokens }) {
+  z11q2_discerner(state, { actor, target, interactive, tokens }) {
     if (!target || target.hand.length === 0) return;
     state.revealed[`hand_${target.id}_for_${actor.id}`] = target.hand.map(cardCode);
     tokens.push(`${pCode(target.id)}: V(${target.hand.map(cardCode).join(',')})`);
@@ -136,6 +149,22 @@ export const ABILITIES_B = {
     const ts = getCardSuit(state.trumpCard);
     let idx = ts ? target.hand.findIndex(c => getCardSuit(c) === ts) : -1;
     if (idx === -1) idx = randInt(state, target.hand.length);
+    const targetCard = target.hand[idx];
+    if (interactive && actor.isHuman && actor.hand.length > 1) {
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'DISCERNER_SWAP',
+        seat: actor.id,
+        targetId: target.id,
+        takeCode: cardCode(targetCard),
+        revealCards: target.hand.map(cardCode),
+        count: 1,
+        zone: 'hand',
+        candidates: actor.hand.map(cardCode),
+        title: `Discerner — Choose 1 Hand Card to Swap for ${target.name}'s ${cardCode(targetCard)}`
+      });
+      return;
+    }
     const taken = target.hand.splice(idx, 1)[0];
     const gIdx = pickWorstCardIdx(actor.hand, actor.seq);
     const given = actor.hand.splice(gIdx, 1)[0];
@@ -405,6 +434,7 @@ export const ABILITIES_B = {
 
   z13q6_spirit_guide(state, { actor, tokens }) {
     const hadDeepGrave = state.grave.length >= 4;
+    if (hadDeepGrave) actor.mods.spiritGuideDeepGrave = true;
     if (state.grave.length > 0) {
       const c = state.grave.shift();
       actor.hand.push(c);
@@ -536,7 +566,7 @@ export const ABILITIES_B = {
   // P14S4 Puppet (Balance buff: removed self-discard penalty to fix Chained's 0.96 Mental Breaks!)
   z14q4_puppet(state, { actor, target, interactive, tokens }) {
     if (!target) return;
-    applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
+    abilityBagAttack(state, { actor, target, count: 1, interactive, tokens });
     const res = applyHandDiscard(state, { actor, target, count: 1, allowHumanChoose: interactive && target.isHuman, autoResolveInterrupts: true, tokens });
     if (res.needsChoice) enqueuePending(state, res.needsChoice);
   },
@@ -585,6 +615,7 @@ export const ABILITIES_B = {
       const idx = pickBestTuckCard(actor);
       const c = actor.hand.splice(idx, 1)[0];
       actor.bag.push(c);
+      actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
       tucked.push(c);
     }
     if (tucked.length > 0) tokens.push(`${pCode(actor.id)}: ${tucked.map(c => '+/' + cardCode(c)).join(',')}`);
@@ -610,13 +641,13 @@ export const ABILITIES_B = {
     tokens.push('shieldOnce');
   },
 
-  z15q7_serial_killer(state, { actor, target, tokens }) {
+  z15q7_serial_killer(state, { actor, target, interactive, tokens }) {
     if (!target) return;
     const lowHand = target.hand.length <= 3;
-    applyBagAttack(state, { actor, target, count: lowHand ? 2 : 1, autoResolveInterrupts: true, tokens });
+    abilityBagAttack(state, { actor, target, count: lowHand ? 2 : 1, interactive, tokens });
   },
 
-  z15q6_devil(state, { actor, target, tokens }) {
+  z15q6_devil(state, { actor, target, interactive, tokens }) {
     if (!target || state.roundMods.globalImmunity) return;
     if (target.hand.length > 0 && !target.mods?.handImmune) {
       const idx = randInt(state, target.hand.length);
@@ -627,7 +658,7 @@ export const ABILITIES_B = {
       actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
       tokens.push(`${pCode(target.id)}: -${cardCode(stolen)}s>${pCode(actor.id)}`);
     } else {
-      applyBagAttack(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
+      abilityBagAttack(state, { actor, target, count: 1, interactive, tokens });
     }
   },
 
@@ -666,10 +697,10 @@ export const ABILITIES_B = {
     }
   },
 
-  z15q3_blatherer(state, { actor, target, tokens }) {
+  z15q3_blatherer(state, { actor, target, interactive, tokens }) {
     if (!target) return;
     const cnt = target.hand.length >= 5 ? 2 : 1;
-    applyHandDiscard(state, { actor, target, count: cnt, isRandom: true, autoResolveInterrupts: true, tokens });
+    abilityRandomDiscard(state, { actor, target, count: cnt, interactive, tokens });
   },
 
   z15q2_bloody_archduke(state, { actor, interactive, tokens }) {
@@ -681,7 +712,7 @@ export const ABILITIES_B = {
     if (deferred) return;
     for (const o of getActiveOpponents(state, actor.id)) {
       if (o.hand.length <= 5) {
-        applyBagAttack(state, { actor, target: o, count: 1, autoResolveInterrupts: true, tokens });
+        abilityBagAttack(state, { actor, target: o, count: 1, interactive, tokens });
       }
     }
   },
@@ -816,13 +847,14 @@ export const ABILITIES_B = {
     removeCardFromZone(target.hand, highest.uid);
     state.grave.unshift(highest);
     target.lostCardThisRound = true;
+    actor.mods.landedHandHit = (actor.mods.landedHandHit || 0) + 1;
     tokens.push(`${pCode(target.id)}: -${cardCode(highest)}`);
     drawForPlayer(state, target, 1, tokens);
   },
 
-  z17q7_nightmare(state, { actor, target, tokens }) {
+  z17q7_nightmare(state, { actor, target, interactive, tokens }) {
     if (!target) return;
-    applyHandDiscard(state, { actor, target, count: 1, isRandom: true, autoResolveInterrupts: true, tokens });
+    abilityRandomDiscard(state, { actor, target, count: 1, interactive, tokens });
   },
 
   // P17S6 Soul Assurer: Pacify target opponent's next Suit Action (turns it neutral) and gain +1 trick value if playing last!
@@ -960,6 +992,7 @@ export const ABILITIES_B = {
     const idx = pickBestTuckCard(actor);
     const c = actor.hand.splice(idx, 1)[0];
     actor.bag.push(c);
+    actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
     tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}`);
   },
 
@@ -993,9 +1026,10 @@ export const ABILITIES_B = {
   },
 
   // P18S3 High Summoner: Peek top 4 of Deck — take ALL Face Cards into Hand and put rest back on top of Deck in any order!
-  z18q3_high_summoner(state, { actor, tokens }) {
+  z18q3_high_summoner(state, { actor, interactive, tokens }) {
     const top4 = drawFromDeck(state, 4);
     if (top4.length === 0) return;
+    state.revealed[`deck_top_for_${actor.id}`] = top4.map(cardCode);
     tokens.push(`k^4: V(${top4.map(cardCode).join(',')})`);
     const faces = top4.filter(isFaceCard);
     const rest = top4.filter(c => !isFaceCard(c));
@@ -1003,6 +1037,17 @@ export const ABILITIES_B = {
       actor.hand.push(...faces);
       trackGainedCards(actor, faces);
       tokens.push(`${pCode(actor.id)}: ${faces.map(f => '+' + cardCode(f)).join(',')}`);
+    }
+    if (interactive && actor.isHuman && rest.length >= 2) {
+      state.deck.unshift(...rest);
+      enqueuePending(state, {
+        type: 'DECK_REORDER',
+        seat: actor.id,
+        count: rest.length,
+        cards: rest.map(cardCode),
+        title: `High Summoner — Reorder Remaining ${rest.length} Deck Cards${faces.length ? ` (Claimed ${faces.map(cardCode).join(', ')})` : ''}`
+      });
+      return;
     }
     // Put the rest back on top of Deck sorted with most useful on top!
     rest.sort((a, b) => (b.rank || 10) - (a.rank || 10));
@@ -1281,6 +1326,7 @@ export const ABILITIES_B = {
       const idx = pickBestTuckCard(actor);
       const c = actor.hand.splice(idx, 1)[0];
       actor.bag.push(c);
+      actor.mods.tuckedThisRound = (actor.mods.tuckedThisRound || 0) + 1;
       tokens.push(`${pCode(actor.id)}: +/${cardCode(c)}`);
     }
   },

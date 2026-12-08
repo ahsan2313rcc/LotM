@@ -747,6 +747,7 @@ function resolveTrickCardPlay(state, { actorId, card, targetId, skipInterruptChe
       actor,
       target,
       sourceCard: card,
+      interactive,
       allowInterrupt: false,
       autoResolveInterrupts: !skipInterruptCheck && !(target && target.isHuman),
       allowHumanChoose: interactive && target?.isHuman,
@@ -840,6 +841,11 @@ export function step(prevState, commandStr, opts = {}) {
           applyBagAttack(state, { actor: attacker, target: actor, count: 1, ignoreTraps: true, ignoreKnight: true, autoResolveInterrupts: false, tokens });
           evaluatePlayerActing(state, attacker, 'SUIT_ACTION', {}, tokens);
           if (tokens.length > 0) appendOut(state, outLines, tokens.join(', '));
+        } else if (pi.source === 'ability_bag' && attacker) {
+          const res = applyBagAttack(state, { actor: attacker, target: actor, count: pi.hitCount || 1, ignoreTraps: !!pi.ignoreTraps, ignoreKnight: true, autoResolveInterrupts: false, tokens });
+          if (pi.drawOnHit && res.hits > 0) drawForPlayer(state, attacker, 1, tokens);
+          evaluatePlayerActing(state, attacker, 'SUIT_ACTION', {}, tokens);
+          if (tokens.length > 0) appendOut(state, outLines, tokens.join(', '));
         } else if (pi.source === 'chaos_discard' || pi.source === 'ability_discard') {
           const res = applyHandDiscard(state, {
             actor: attacker,
@@ -851,7 +857,9 @@ export function step(prevState, commandStr, opts = {}) {
             autoResolveInterrupts: false,
             tokens
           });
-          if (res.needsChoice) enqueuePending(state, res.needsChoice);
+          if (res.needsChoice) {
+            enqueuePending(state, pi.afterEffect ? { ...res.needsChoice, afterEffect: pi.afterEffect } : res.needsChoice);
+          }
           if (tokens.length > 0) appendOut(state, outLines, tokens.join(', '));
         }
       } else if (parsed.type === 'INTERRUPT_FACE') {
@@ -1037,7 +1045,9 @@ export function step(prevState, commandStr, opts = {}) {
           tokens.push(`${pCode(target.id)}x`);
           evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
         } else if (parsed.mode === 'disc' && target) {
-          applyHandDiscard(state, { actor, target, count: 1, autoResolveInterrupts: true, tokens });
+          const res = applyHandDiscard(state, { actor, target, count: 1, allowHumanChoose: interactive && target.isHuman, autoResolveInterrupts: true, tokens });
+          if (res.needsChoice) enqueuePending(state, res.needsChoice);
+          evaluatePlayerActing(state, actor, 'ABILITY', {}, tokens);
         } else {
           return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Invalid WORM_CHOICE mode: ${parsed.mode}` };
         }
@@ -1164,6 +1174,13 @@ export function step(prevState, commandStr, opts = {}) {
         actor.mods.selfDiscarded = true;
       } else {
         actor.lostCardThisRound = true;
+      }
+      if (pi.attackerId != null && pi.attackerId !== actor.id && dropped.length > 0) {
+        const atk = state.players[pi.attackerId];
+        if (atk) {
+          atk.mods.landedHandHit = (atk.mods.landedHandHit || 0) + dropped.length;
+          evaluatePlayerActing(state, atk, 'SUIT_ACTION', {}, tokens);
+        }
       }
       tokens.push(`${pCode(actor.id)}: ${dropped.map(c => '-' + cardCode(c)).join(',')}`);
       advancePendingQueue(state);
@@ -1400,6 +1417,74 @@ export function step(prevState, commandStr, opts = {}) {
         for (const r of rest) state.grave.unshift(r);
         if (topCard) state.grave.unshift(topCard);
         tokens.push(`g^=${chosenCode}, +2(matchG^)`);
+      } else if (sub === 'MONSTER_TRUMP_PICK') {
+        const chosenCode = parsed.cards[0];
+        if (!(pi.cards || []).includes(chosenCode)) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Monster Trump choice.' };
+        }
+        const newT = makeCardFromCode(chosenCode);
+        const rest = (pi.cards || []).filter(c => c !== chosenCode).map(makeCardFromCode).filter(Boolean);
+        if (rest.length > 0) state.deck.unshift(...rest);
+        if (state.trumpCard) state.deck.push(state.trumpCard);
+        state.trumpCard = newT;
+        state.roundMods.trumpChanged = true;
+        tokens.push(`T=${chosenCode}`);
+      } else if (sub === 'SAGE_SWAP') {
+        const target = state.players[pi.targetId];
+        const aC = removeCardFromZone(actor.hand, parsed.cards[0]);
+        if (!target || !aC || target.hand.length === 0) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Sage swap card.' };
+        }
+        const tIdx = randInt(state, target.hand.length);
+        const tC = target.hand.splice(tIdx, 1)[0];
+        actor.hand.push(tC);
+        target.hand.push(aC);
+        trackGainedCards(actor, tC);
+        tokens.push(`${pCode(actor.id)}↔${pCode(target.id)} H(${cardCode(aC)}↔${cardCode(tC)})`);
+      } else if (sub === 'BAG_SWAP_OPP_BAG') {
+        const target = state.players[pi.targetId];
+        const aC = removeCardFromZone(actor.bag, parsed.cards[0]);
+        const oppPool = target ? target.bag.filter(c => !isCardExiled(target, c)) : [];
+        if (!target || !aC || oppPool.length === 0) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Bag swap card.' };
+        }
+        const tC = oppPool[randInt(state, oppPool.length)];
+        removeCardFromZone(target.bag, tC.uid);
+        actor.bag.push(tC);
+        target.bag.push(aC);
+        tokens.push(`${pCode(actor.id)}/B(${cardCode(aC)})↔${pCode(target.id)}/B(${cardCode(tC)})`);
+      } else if (sub === 'DISCERNER_SWAP') {
+        const target = state.players[pi.targetId];
+        const given = removeCardFromZone(actor.hand, parsed.cards[0]);
+        if (!target || !given || target.hand.length === 0) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Invalid Discerner swap card.' };
+        }
+        const taken = (pi.takeCode ? removeCardFromZone(target.hand, pi.takeCode) : null)
+          || target.hand.splice(randInt(state, target.hand.length), 1)[0];
+        actor.hand.push(taken);
+        target.hand.push(given);
+        trackGainedCards(actor, taken);
+        tokens.push(`${pCode(actor.id)}↔${pCode(target.id)} H(${cardCode(given)}↔${cardCode(taken)})`);
+      } else if (sub === 'WHEEL_PASS') {
+        const active = state.players.filter(p => !p.skippedThisRound);
+        const passed = active.map(p => {
+          if (p.id === actor.id) {
+            return removeCardFromZone(p.hand, parsed.cards[0]) || (p.hand.length > 0 ? p.hand.pop() : null);
+          }
+          if (p.hand.length === 0) return null;
+          const idx = pickWorstCardIdx(p.hand, p.seq);
+          return p.hand.splice(idx, 1)[0];
+        });
+        active.forEach((p, idx) => {
+          const fromIdx = (idx - 1 + active.length) % active.length;
+          const sender = active[fromIdx];
+          const got = passed[fromIdx];
+          if (got) {
+            p.hand.push(got);
+            tokens.push(`${pCode(sender.id)}>${pCode(p.id)}(${cardCode(got)})`);
+          }
+          drawForPlayer(state, p, 1, tokens);
+        });
       }
 
       advancePendingQueue(state);
