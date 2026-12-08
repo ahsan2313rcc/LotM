@@ -328,12 +328,12 @@ const PATHWAYS = [
       9: { name: 'Apothecary', ability: 'Herbalism: Swap 1 Hand ↔ 1 Bag card (+1 draw if ≤3 Hand).', acting: 'Use ability + (play/tuck swapped card, win trick, or end with 1+ Bag & 0 Bag losses).', tag: 'z18q9_apothecary' },
       8: { name: 'Beast Tamer', ability: 'Familiar: Take top Grave card (or draw 1); if Cup or Face Card, draw 1 more.', acting: 'Play a Face Card; or use ability + (play gained card, play Cup, or win trick).', tag: 'z18q8_beast_tamer' },
       7: { name: 'Vampire', ability: 'Sanguine Drain: Reveal 1 rival Bag card; Number = +2 value & draw 1 (Cup = +2 & draw 2).', acting: 'Use ability + win trick (or reveal Number/Cup + end with 3+ Hand).', tag: 'z18q7_vampire' },
-      6: { name: 'Potions Professor', ability: 'Brew Elixir: Reveal a Cup in Hand to draw 2, then tuck 1 Hand card into Bag.', acting: 'Use ability + trigger Cup draw (or end with 2+ Bag cards).', tag: 'z18q6_potions_professor' },
+      6: { name: 'Potions Professor', ability: 'Brew Elixir: Discard a Cup from Hand to draw 2, then tuck 1 Hand card into Bag.', acting: 'Use ability + trigger Cup draw (or end with 2+ Bag cards).', tag: 'z18q6_potions_professor' },
       5: { name: 'Scarlet Scholar', ability: 'Full Moon: Your Cups count as Trump Suit this trick.', acting: 'Use ability + play a Cup or win trick.', tag: 'z18q5_scarlet_scholar' },
       4: { name: 'Shaman King', ability: 'Moonlight Swap: Swap 1 of your Bag cards with the top Grave card.', acting: 'Pull from Grave or use ability + (win trick or end with 2+ Bag).', tag: 'z18q4_shaman_king' },
       3: { name: 'High Summoner', ability: 'Spirit World Pact: Peek top 4 Deck cards; take all Face Cards and reorder the rest on top.', acting: 'Play a Face Card; or use ability + end with 4+ Hand.', tag: 'z18q3_high_summoner' },
-      2: { name: 'Life-Giver', ability: 'Vitality: Draw 2 cards (3 if holding ≤3 Hand).', acting: 'Use ability + end round with 4+ Hand.', tag: 'z18q2_life_giver' },
-      1: { name: 'Beauty Goddess', ability: 'Crimson Moon: Steal 1 random card from target\'s Bag into Hand and draw 1.', acting: 'Use ability + play/tuck gained card or win trick.', tag: 'z18q1_beauty_goddess' }
+      2: { name: 'Life-Giver', ability: 'Vitality: Draw 1 card (2 if holding ≤3 Hand).', acting: 'Use ability + end round with 4+ Hand.', tag: 'z18q2_life_giver' },
+      1: { name: 'Beauty Goddess', ability: 'Crimson Moon: Steal 1 random card from target\'s Bag into Hand (draw 1 if none).', acting: 'Use ability + play/tuck gained card or win trick.', tag: 'z18q1_beauty_goddess' }
     }
   },
   {

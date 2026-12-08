@@ -306,12 +306,12 @@ function assertAbilityBehavior(tag, before, after, outNetlist) {
     z18q9_apothecary: () => dH0 === 0 && dP0 === 0 && net.includes('/B↔H'),
     z18q8_beast_tamer: () => dH0 === 1 && a0.hand.some(c => cardCode(c) === 'P7'),
     z18q7_vampire: () => (after.revealed.bag1_1_for_0 || []).length === 1 && a0.mods.trickBonus === 2 && dH0 >= 1,
-    z18q6_potions_professor: () => dP0 === 1 && dH0 === 1 && !!a0.mods.elixirCupDrawn, // revealed C4 -> +2 draw, -1 tuck = +1 net!
+    z18q6_potions_professor: () => dP0 === 1 && dH0 === 0 && !!a0.mods.elixirCupDrawn, // discarded C4 -> +2 draw, -1 tuck = 0 net Hand, +1 Bag!
     z18q5_scarlet_scholar: () => !!a0.mods.cupsAreTrump,
     z18q4_shaman_king: () => dP0 === 0 && a0.bag.some(c => cardCode(c) === 'P7'),
     z18q3_high_summoner: () => net.includes('k^4: V('), // peeks top 4 of Deck and takes any Face Cards
-    z18q2_life_giver: () => dH0 === 2,
-    z18q1_beauty_goddess: () => dP1 === -1 && dH0 === 2, // 1 stolen + 1 deck
+    z18q2_life_giver: () => dH0 === 1,
+    z18q1_beauty_goddess: () => dP1 === -1 && dH0 === 1, // 1 stolen from Bag (draws 1 only if none)
 
     // Pathway 19: The Sun
     z19q9_bard: () => dH0 === 1 && dH1 === 1,

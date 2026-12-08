@@ -967,13 +967,35 @@ export const ABILITIES_B = {
     }
   },
 
-  // P18S6 Potions Professor: Tuck 1 extra Hand card into Bag AND convert/reveal 1 Cup in Hand into +2 draw!
+  // P18S6 Potions Professor: Discard 1 Cup from Hand to draw 2, then tuck 1 Hand card into Bag!
   z18q6_potions_professor(state, { actor, interactive, tokens }) {
     const maxP = actor.mods?.maxBag || 3;
-    const cupInHand = actor.hand.find(c => c.type === 'minor' && c.suit === 'cups');
-    if (cupInHand) {
+    const cups = actor.hand.filter(c => c.type === 'minor' && c.suit === 'cups');
+    if (interactive && actor.isHuman && cups.length > 0) {
+      enqueuePending(state, {
+        type: 'CHOOSE_CARD',
+        subtype: 'POTIONS_CUP_DISCARD',
+        seat: actor.id,
+        count: 1,
+        zone: 'hand',
+        optional: true,
+        candidates: cups.map(cardCode),
+        title: 'Potions Professor — Discard 1 Cup to Draw 2 (or Skip)'
+      });
+      return;
+    }
+    if (cups.length > 0) {
+      const sortedCups = [...cups].sort((a, b) => {
+        const sa = a.rank === 10 ? 100 : a.rank === actor.seq ? 50 : a.rank;
+        const sb = b.rank === 10 ? 100 : b.rank === actor.seq ? 50 : b.rank;
+        return sa - sb;
+      });
+      const cup = sortedCups[0];
+      removeCardFromZone(actor.hand, cup.uid);
+      state.grave.unshift(cup);
       actor.mods.elixirCupDrawn = true;
-      tokens.push(`${pCode(actor.id)}: V(${cardCode(cupInHand)})`);
+      actor.mods.selfDiscarded = true;
+      tokens.push(`${pCode(actor.id)}: -${cardCode(cup)}`);
       drawForPlayer(state, actor, 2, tokens);
     }
     if (actor.bag.length >= maxP || actor.hand.length === 0) return;
@@ -1059,10 +1081,11 @@ export const ABILITIES_B = {
   },
 
   z18q2_life_giver(state, { actor, tokens }) {
-    drawForPlayer(state, actor, actor.hand.length <= 3 ? 3 : 2, tokens);
+    drawForPlayer(state, actor, actor.hand.length <= 3 ? 2 : 1, tokens);
   },
 
   z18q1_beauty_goddess(state, { actor, target, tokens }) {
+    let stole = false;
     if (target && !target.mods?.bagImmune) {
       const pool = target.bag.filter(c => !isCardExiled(target, c));
       if (pool.length > 0) {
@@ -1073,9 +1096,10 @@ export const ABILITIES_B = {
         target.bagLostThisRound = true;
         actor.mods.landedBagHit = (actor.mods.landedBagHit || 0) + 1;
         tokens.push(`${pCode(target.id)}: -/${cardCode(stolen)}s>${pCode(actor.id)}`);
+        stole = true;
       }
     }
-    drawForPlayer(state, actor, 1, tokens);
+    if (!stole) drawForPlayer(state, actor, 1, tokens);
   },
 
   // ======================= PATHWAY 19: THE SUN (BARD) =======================

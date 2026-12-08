@@ -1201,6 +1201,20 @@ export function step(prevState, commandStr, opts = {}) {
         if (!pi.optional) {
           return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'This choice is mandatory (cannot PASS).' };
         }
+        if (pi.subtype === 'POTIONS_CUP_DISCARD') {
+          const maxP = actor.mods?.maxBag || 3;
+          if (actor.bag.length < maxP && actor.hand.length > 0) {
+            enqueuePending(state, {
+              type: 'CHOOSE_CARD',
+              subtype: 'TUCK_TO_BAG',
+              seat: actor.id,
+              count: 1,
+              zone: 'hand',
+              candidates: actor.hand.map(cardCode),
+              title: 'Potions Professor — Tuck 1 Extra Card into Bag'
+            });
+          }
+        }
         advancePendingQueue(state);
         appendOut(state, outLines, `${pCode(actor.id)}: CHO(PASS)`);
         return { ok: true, state, outNetlist: outLines, legalCommands: computeLegal ? getLegalCommands(state) : null, error: null };
@@ -1263,6 +1277,30 @@ export function step(prevState, commandStr, opts = {}) {
           evaluatePlayerActing(state, actor, 'BAG_TUCK', { card: c }, tokens);
         }
         if (pi.setAddedDeckToBag) actor.mods.addedDeckToBag = true;
+      } else if (sub === 'POTIONS_CUP_DISCARD') {
+        const code = parsed.cards[0];
+        if (pi.candidates && !pi.candidates.includes(code)) {
+          return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} is not an eligible Cup.` };
+        }
+        const cup = removeCardFromZone(actor.hand, code);
+        if (!cup) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: `Card ${code} not in Hand.` };
+        state.grave.unshift(cup);
+        actor.mods.elixirCupDrawn = true;
+        actor.mods.selfDiscarded = true;
+        tokens.push(`${pCode(actor.id)}: -${cardCode(cup)}`);
+        drawForPlayer(state, actor, 2, tokens);
+        const maxP = actor.mods?.maxBag || 3;
+        if (actor.bag.length < maxP && actor.hand.length > 0) {
+          enqueuePending(state, {
+            type: 'CHOOSE_CARD',
+            subtype: 'TUCK_TO_BAG',
+            seat: actor.id,
+            count: 1,
+            zone: 'hand',
+            candidates: actor.hand.map(cardCode),
+            title: 'Potions Professor — Tuck 1 Extra Card into Bag'
+          });
+        }
       } else if (sub === 'EXILE_BAG_CARD') {
         const c = actor.bag.find(x => cardCode(x) === parsed.cards[0]);
         if (!c) return { ok: false, state: prevState, outNetlist: [], legalCommands: getLegalCommands(prevState), error: 'Card not in Bag.' };
